@@ -1,0 +1,91 @@
+{
+  "anthropic": {
+    "url": "https://www.anthropic.com/engineering/building-effective-agents",
+    "status": 200,
+    "bytes": 225245
+  },
+  "mcp": {
+    "url": "https://modelcontextprotocol.io/specification/2025-06-18",
+    "error": "ConnectTimeout"
+  },
+  "langgraph": {
+    "url": "https://docs.langchain.com/oss/python/langgraph/overview",
+    "status": 200,
+    "bytes": 283392
+  },
+  "context": {
+    "url": "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+    "status": 200,
+    "bytes": 206341
+  },
+  "evals": {
+    "url": "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
+    "status": 200,
+    "bytes": 314749
+  },
+  "rag": {
+    "url": "https://docs.langchain.com/oss/python/langchain/retrieval",
+    "status": 200,
+    "bytes": 364601
+  },
+  "postgres": {
+    "url": "https://www.postgresql.org/docs/current/indexes-types.html",
+    "status": 200,
+    "bytes": 26191
+  },
+  "redis": {
+    "url": "https://redis.io/docs/latest/develop/data-types/",
+    "status": 200,
+    "bytes": 133792
+  },
+  "python": {
+    "url": "https://docs.python.org/3/library/asyncio.html",
+    "status": 200,
+    "bytes": 25411
+  },
+  "mysql": {
+    "url": "https://dev.mysql.com/doc/refman/8.4/en/innodb-transaction-isolation-levels.html",
+    "status": 403,
+    "bytes": 3987
+  },
+  "owasp": {
+    "url": "https://genai.owasp.org/llmrisk/llm01-prompt-injection/",
+    "status": 200,
+    "bytes": 334469
+  },
+  "lora": {
+    "url": "https://arxiv.org/abs/2106.09685",
+    "status": 200,
+    "bytes": 44834
+  },
+  "attention": {
+    "url": "https://arxiv.org/abs/1706.03762",
+    "status": 200,
+    "bytes": 43071
+  },
+  "dpo": {
+    "url": "https://arxiv.org/abs/2305.18290",
+    "status": 200,
+    "bytes": 44613
+  },
+  "vllm": {
+    "url": "https://docs.vllm.ai/en/latest/design/paged_attention/",
+    "status": 200,
+    "bytes": 176129
+  },
+  "a2a": {
+    "url": "https://a2a-protocol.org/latest/specification/",
+    "status": 200,
+    "bytes": 625404
+  },
+  "mdn": {
+    "url": "https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events",
+    "status": 200,
+    "bytes": 163483
+  },
+  "java": {
+    "url": "https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/HashMap.html",
+    "status": 200,
+    "bytes": 72678
+  }
+}

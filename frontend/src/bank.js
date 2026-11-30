@@ -19,7 +19,7 @@ export function filterQuestions(questions, filters, done) {
 }
 
 export function migrateDone(questions, legacy) {
-  return Object.fromEntries(questions.filter(q => legacy[q.q]).map(q => [q.id, true]))
+  return Object.fromEntries(questions.filter(q => legacy[q.q] || legacy[q.original_question]).map(q => [q.id, true]))
 }
 
 export function exportMarkdown(questions, categories) {

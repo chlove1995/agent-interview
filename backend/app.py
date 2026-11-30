@@ -110,6 +110,7 @@ def create_app(settings=None, transport=None):
 
     app = FastAPI(title='Agent Interview Bank', version='1.0.0', lifespan=lifespan)
     local_questions = read_data('questions')
+    local_answers = {question['id']: question for question in local_questions if question.get('answer_revision')}
     categories, sources = read_data('categories'), read_data('sources')
 
     @app.middleware('http')
@@ -189,6 +190,16 @@ def create_app(settings=None, transport=None):
                 if not rows:
                     raise HTTPException(502, '云端题库为空')
                 bank = [{**row['payload'], 'id': row['id'], 'reference_answer': row['reference_answer'], 'answer_sources': row['answer_sources']} for row in rows]
+                # Until the SQL content update is applied, serve the reviewed local revision.
+                # Once the cloud carries the revision, future administrator edits take priority.
+                for question in bank:
+                    local = local_answers.get(question['id'])
+                    if local and not question.get('answer_revision'):
+                        for key in ('q', 'original_question', 'f', 'reference_answer', 'answer_sources', 'answer_revision', 'answer_review', 'pre'):
+                            if key in local:
+                                question[key] = local[key]
+                            elif key == 'pre':
+                                question.pop(key, None)
                 source = 'supabase'
             except (HTTPException, KeyError, TypeError):
                 warning = '云端题库暂不可用，正在展示内置题库。请检查网络和 SQL 建表/导入步骤。'
