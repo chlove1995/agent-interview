@@ -113,8 +113,26 @@ def create_app(settings=None, transport=None):
             logger.warning('Supabase request unavailable: %s %s', method, path)
             raise HTTPException(502, '云端服务连接失败，请稍后重试') from None
         if result.is_error:
+            if path.startswith('/auth/'):
+                try:
+                    error_code = result.json().get('code', '')
+                except (ValueError, AttributeError):
+                    error_code = ''
+                messages = {
+                    'email_not_confirmed': '邮箱尚未确认，请打开注册确认邮件并点击链接，再回来登录。',
+                    'invalid_credentials': '邮箱或密码错误。首次使用请先点击注册；登录不会发送确认邮件。',
+                    'email_address_not_authorized': '当前邮件服务不允许向此邮箱发信。请在 Supabase 配置自定义 SMTP 后重试注册。',
+                    'signup_disabled': 'Supabase 关闭了新用户注册，请在 Authentication 中开启。',
+                    'email_provider_disabled': 'Supabase 未开启邮箱登录，请在 Authentication 中启用 Email。',
+                    'over_email_send_rate_limit': '确认邮件发送过于频繁或邮件额度已用完，请稍后重试，或配置自定义 SMTP。',
+                    'email_address_invalid': '邮箱地址无效，请检查完整地址和域名后重试。',
+                    'weak_password': '密码强度不足，请按 Supabase 的密码要求设置更强的密码。',
+                    'user_already_exists': '该邮箱已注册，请确认邮箱后使用原密码登录。',
+                }
+                if error_code in messages:
+                    raise HTTPException(429 if result.status_code == 429 else 400, messages[error_code])
             if result.status_code in (400, 401, 403, 422) and path.startswith('/auth/'):
-                raise HTTPException(401, '认证失败，请检查密码、邮箱确认状态或重新登录')
+                raise HTTPException(401, '认证失败，请检查邮箱、密码和邮件确认状态；首次使用请先注册。')
             if result.status_code == 429:
                 raise HTTPException(429, '请求过于频繁，请稍后重试')
             logger.warning('Supabase rejected request: %s %s status=%s', method, path, result.status_code)

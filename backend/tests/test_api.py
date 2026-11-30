@@ -10,6 +10,22 @@ WRITE = {'X-Requested-With': 'InterviewBank'}
 QID = 'q_' + 'a' * 64
 
 
+@pytest.mark.parametrize('code,status,expected', [
+    ('email_not_confirmed', 400, '邮箱尚未确认'),
+    ('invalid_credentials', 400, '邮箱或密码错误'),
+    ('email_address_not_authorized', 403, 'SMTP'),
+    ('signup_disabled', 422, '关闭了新用户注册'),
+    ('over_email_send_rate_limit', 429, '发送过于频繁'),
+])
+def test_actionable_auth_errors(code, status, expected):
+    def handler(request):
+        return httpx.Response(status, json={'code': code, 'msg': 'sensitive upstream message'})
+    with make_client(handler) as client:
+        response = client.post('/api/auth/signup', json={'email': 'a@test.local', 'password': 'password123'}, headers=WRITE)
+        assert expected in response.json()['detail']
+        assert 'sensitive' not in response.text
+
+
 def make_client(handler=None, configured=True):
     settings = Settings('https://project.supabase.co' if configured else '', 'public-key' if configured else '')
     return TestClient(create_app(settings, httpx.MockTransport(handler) if handler else None))

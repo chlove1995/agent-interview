@@ -13,8 +13,9 @@ async function authenticate(action) {
     const data = await api(`/auth/${action}`, { method: 'POST', body: JSON.stringify({ email: email.value.trim(), password: password.value }) })
     if (data.user) emit('session', data.user)
     message.value = data.message || '登录成功'
+    password.value = ''
   } catch (error) { message.value = error.message }
-  finally { password.value = ''; busy.value = false }
+  finally { busy.value = false }
 }
 async function logout() {
   busy.value = true
@@ -39,6 +40,7 @@ async function logout() {
       <button class="btn solid" type="submit" :disabled="busy || !configured">{{ busy ? '处理中…' : '登录' }}</button>
       <button class="btn" type="submit" :disabled="busy || !configured" @click.prevent="($event.target.form.reportValidity()) && authenticate('signup')">注册</button>
     </form>
+    <p v-if="!user && configured" class="account-hint">首次使用：填写邮箱和自己设置的密码（至少 8 位）→ 点击注册 → 打开邮件中的确认链接 → 回来登录。当前不使用数字验证码。</p>
     <p class="account-hint" role="status">{{ message || (configured ? '登录后可保存私人备注；刷新页面会保留登录，服务重启后需重新登录。' : '云端未配置，当前可浏览和复习本地题库。') }}</p>
   </section>
 </template>
