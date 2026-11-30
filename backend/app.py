@@ -1,12 +1,16 @@
-"""Same-origin API: user sessions stay server-side; Supabase RLS stays enabled."""
-import asyncio
+"""Username accounts and private notes in SQLite; public questions in Supabase."""
+import sqlite3
+import hashlib
+import hmac
+import uuid
+import unicodedata
 import json
 import logging
 import os
 import re
 import secrets
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated
@@ -31,6 +35,7 @@ class Settings:
     supabase_url: str = ''
     publishable_key: str = ''
     cookie_secure: bool = False
+    database_path: str = str(ROOT / 'backend' / 'storage' / 'accounts.sqlite3')
 
     @property
     def configured(self):
@@ -44,7 +49,7 @@ class Settings:
 
 class Credentials(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    email: str = Field(min_length=3, max_length=254, pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+    username: str = Field(min_length=3, max_length=32, pattern=r'^[a-zA-Z0-9_\u4e00-\u9fff]+$')
     password: str = Field(min_length=8, max_length=128)
 
 
@@ -56,11 +61,7 @@ class NoteInput(BaseModel):
 @dataclass
 class Session:
     user: dict
-    access_token: str
-    refresh_token: str
-    expires_at: float
     deadline: float = field(default_factory=lambda: time.time() + SESSION_TTL)
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 def read_data(name):
@@ -70,6 +71,35 @@ def read_data(name):
 def create_app(settings=None, transport=None):
     settings = settings or Settings.from_env()
     sessions: dict[str, Session] = {}
+    db_path = Path(settings.database_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def database():
+        connection = sqlite3.connect(db_path, timeout=15)
+        connection.row_factory = sqlite3.Row
+        connection.execute('PRAGMA foreign_keys=ON')
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    with database() as db:
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY, username TEXT NOT NULL, username_key TEXT NOT NULL UNIQUE,
+          password_hash TEXT NOT NULL, salt TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS notes (
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          question_id TEXT NOT NULL, content TEXT NOT NULL CHECK(length(content)<=10000),
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY(user_id,question_id)
+        );
+        """)
+
 
     @asynccontextmanager
     async def lifespan(app):
@@ -113,26 +143,6 @@ def create_app(settings=None, transport=None):
             logger.warning('Supabase request unavailable: %s %s', method, path)
             raise HTTPException(502, '云端服务连接失败，请稍后重试') from None
         if result.is_error:
-            if path.startswith('/auth/'):
-                try:
-                    error_code = result.json().get('code', '')
-                except (ValueError, AttributeError):
-                    error_code = ''
-                messages = {
-                    'email_not_confirmed': '邮箱尚未确认，请打开注册确认邮件并点击链接，再回来登录。',
-                    'invalid_credentials': '邮箱或密码错误。首次使用请先点击注册；登录不会发送确认邮件。',
-                    'email_address_not_authorized': '当前邮件服务不允许向此邮箱发信。请在 Supabase 配置自定义 SMTP 后重试注册。',
-                    'signup_disabled': 'Supabase 关闭了新用户注册，请在 Authentication 中开启。',
-                    'email_provider_disabled': 'Supabase 未开启邮箱登录，请在 Authentication 中启用 Email。',
-                    'over_email_send_rate_limit': '确认邮件发送过于频繁或邮件额度已用完，请稍后重试，或配置自定义 SMTP。',
-                    'email_address_invalid': '邮箱地址无效，请检查完整地址和域名后重试。',
-                    'weak_password': '密码强度不足，请按 Supabase 的密码要求设置更强的密码。',
-                    'user_already_exists': '该邮箱已注册，请确认邮箱后使用原密码登录。',
-                }
-                if error_code in messages:
-                    raise HTTPException(429 if result.status_code == 429 else 400, messages[error_code])
-            if result.status_code in (400, 401, 403, 422) and path.startswith('/auth/'):
-                raise HTTPException(401, '认证失败，请检查邮箱、密码和邮件确认状态；首次使用请先注册。')
             if result.status_code == 429:
                 raise HTTPException(429, '请求过于频繁，请稍后重试')
             logger.warning('Supabase rejected request: %s %s status=%s', method, path, result.status_code)
@@ -151,29 +161,10 @@ def create_app(settings=None, transport=None):
             raise HTTPException(401, '请先登录')
         return session
 
-    async def authenticated(request):
-        session = current_session(request)
-        async with session.lock:
-            if session.expires_at <= time.time() + 30:
-                try:
-                    fresh = await supabase('POST', '/auth/v1/token', params={'grant_type': 'refresh_token'}, body={'refresh_token': session.refresh_token})
-                except HTTPException as error:
-                    if error.status_code == 401:
-                        sessions.pop(request.cookies.get(COOKIE, ''), None)
-                    raise
-                if fresh['user']['id'] != session.user['id']:
-                    sessions.pop(request.cookies.get(COOKIE, ''), None)
-                    raise HTTPException(401, '会话无效，请重新登录')
-                session.access_token = fresh['access_token']
-                session.refresh_token = fresh['refresh_token']
-                session.expires_at = time.time() + fresh['expires_in']
-        return session
-
-    def establish_session(request, response, data):
+    def establish_session(request, response, user):
         sessions.pop(request.cookies.get(COOKIE, ''), None)
         sid = secrets.token_urlsafe(32)
-        user = {'id': data['user']['id'], 'email': data['user'].get('email', '')}
-        sessions[sid] = Session(user, data['access_token'], data['refresh_token'], time.time() + data['expires_in'])
+        sessions[sid] = Session(user)
         response.set_cookie(COOKIE, sid, max_age=SESSION_TTL, httponly=True, secure=settings.cookie_secure, samesite='strict', path='/')
         return user
 
@@ -202,7 +193,7 @@ def create_app(settings=None, transport=None):
             except (HTTPException, KeyError, TypeError):
                 warning = '云端题库暂不可用，正在展示内置题库。请检查网络和 SQL 建表/导入步骤。'
         else:
-            warning = '正在使用内置题库。配置 Supabase 后可登录并保存私人备注。'
+            warning = '正在使用内置题库。注册用户名账号后即可保存私人备注。'
         return {'questions': bank, 'categories': categories, 'sources': sources, 'source': source, 'warning': warning}
 
     @app.get('/api/session')
@@ -212,47 +203,75 @@ def create_app(settings=None, transport=None):
         except HTTPException:
             return {'user': None}
 
-    @app.post('/api/auth/login')
-    async def login(credentials: Credentials, request: Request, response: Response):
-        data = await supabase('POST', '/auth/v1/token', params={'grant_type': 'password'}, body=credentials.model_dump())
-        return {'user': establish_session(request, response, data)}
+    attempts = {}
+
+    def throttle(request):
+        now = time.monotonic()
+        key = request.client.host if request.client else 'local'
+        for item in list(attempts):
+            attempts[item] = [stamp for stamp in attempts[item] if now - stamp < 300]
+            if not attempts[item]:
+                del attempts[item]
+        entries = attempts.setdefault(key, [])
+        if len(entries) >= 20:
+            raise HTTPException(429, '尝试次数过多，请 5 分钟后重试')
+        entries.append(now)
+
+    def username_key(value):
+        return unicodedata.normalize('NFKC', value).casefold()
 
     @app.post('/api/auth/signup')
-    async def signup(credentials: Credentials, request: Request, response: Response):
-        data = await supabase('POST', '/auth/v1/signup', body=credentials.model_dump())
-        if data.get('access_token'):
-            return {'user': establish_session(request, response, data), 'message': '注册并登录成功'}
-        return {'user': None, 'message': '注册请求已提交。请检查确认邮件，确认后回来登录。'}
+    def signup(credentials: Credentials, request: Request, response: Response):
+        throttle(request)
+        user = {'id': str(uuid.uuid4()), 'username': credentials.username}
+        salt = secrets.token_bytes(16)
+        digest = hashlib.scrypt(credentials.password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024).hex()
+        try:
+            with database() as db:
+                db.execute('INSERT INTO users(id,username,username_key,password_hash,salt) VALUES(?,?,?,?,?)',
+                           (user['id'], user['username'], username_key(user['username']), digest, salt.hex()))
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, '用户名已被使用，请选择其他用户名') from None
+        return {'user': establish_session(request, response, user), 'message': '注册成功，已自动登录'}
+
+    @app.post('/api/auth/login')
+    def login(credentials: Credentials, request: Request, response: Response):
+        throttle(request)
+        with database() as db:
+            row = db.execute('SELECT * FROM users WHERE username_key=?', (username_key(credentials.username),)).fetchone()
+        salt = bytes.fromhex(row['salt']) if row else bytes(16)
+        digest = hashlib.scrypt(credentials.password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024).hex()
+        if not row or not hmac.compare_digest(digest, row['password_hash']) or not row['is_active']:
+            raise HTTPException(401, '用户名或密码错误')
+        user = {'id': row['id'], 'username': row['username']}
+        return {'user': establish_session(request, response, user)}
 
     @app.post('/api/auth/logout', status_code=204)
-    async def logout(request: Request):
-        # Remove the server session before attempting the network request.
-        session = sessions.pop(request.cookies.get(COOKIE, ''), None)
+    def logout(request: Request):
+        sessions.pop(request.cookies.get(COOKIE, ''), None)
         response = Response(status_code=204)
         response.delete_cookie(COOKIE, path='/', secure=settings.cookie_secure, httponly=True, samesite='strict')
-        if session:
-            try:
-                await supabase('POST', '/auth/v1/logout', token=session.access_token, params={'scope': 'local'})
-            except HTTPException:
-                pass
         return response
 
     @app.get('/api/questions/{question_id}/note')
-    async def get_note(question_id: QuestionId, request: Request):
-        session = await authenticated(request)
-        rows = await supabase('GET', '/rest/v1/question_notes', token=session.access_token, params={'select': 'content,updated_at', 'user_id': f'eq.{session.user["id"]}', 'question_id': f'eq.{question_id}'})
-        return rows[0] if rows else {'content': '', 'updated_at': None}
+    def get_note(question_id: QuestionId, request: Request):
+        session = current_session(request)
+        with database() as db:
+            row = db.execute('SELECT content,updated_at FROM notes WHERE user_id=? AND question_id=?', (session.user['id'], question_id)).fetchone()
+        return dict(row) if row else {'content': '', 'updated_at': None}
 
     @app.put('/api/questions/{question_id}/note')
-    async def save_note(question_id: QuestionId, note: NoteInput, request: Request):
-        session = await authenticated(request)
-        await supabase('POST', '/rest/v1/question_notes', token=session.access_token, params={'on_conflict': 'user_id,question_id'}, body={'user_id': session.user['id'], 'question_id': question_id, 'content': note.content}, prefer='resolution=merge-duplicates,return=minimal')
+    def save_note(question_id: QuestionId, note: NoteInput, request: Request):
+        session = current_session(request)
+        with database() as db:
+            db.execute("INSERT INTO notes(user_id,question_id,content) VALUES(?,?,?) ON CONFLICT(user_id,question_id) DO UPDATE SET content=excluded.content, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')", (session.user['id'], question_id, note.content))
         return {'saved': True}
 
     @app.delete('/api/questions/{question_id}/note', status_code=204)
-    async def delete_note(question_id: QuestionId, request: Request):
-        session = await authenticated(request)
-        await supabase('DELETE', '/rest/v1/question_notes', token=session.access_token, params={'user_id': f'eq.{session.user["id"]}', 'question_id': f'eq.{question_id}'}, prefer='return=minimal')
+    def delete_note(question_id: QuestionId, request: Request):
+        session = current_session(request)
+        with database() as db:
+            db.execute('DELETE FROM notes WHERE user_id=? AND question_id=?', (session.user['id'], question_id))
         return Response(status_code=204)
 
     dist = ROOT / 'frontend' / 'dist'

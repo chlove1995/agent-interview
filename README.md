@@ -1,3 +1,5 @@
+> Current authentication: username + password. See [username account guide](docs/username-auth.md). Email/SMTP instructions below describe the legacy version.
+
 # Agent 面试题库 · Vue 3 + Python
 
 Vue 3 + Vite 前端，FastAPI 后端，Supabase Auth/PostgreSQL 提供账号和持久化存储。保留 877 道题、分类筛选、搜索、排序分页、答题骨架、备考笔记、资料出处、导出、主题/密度和个人备注。

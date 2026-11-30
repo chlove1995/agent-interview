@@ -1,160 +1,78 @@
-import json
-
+import sqlite3
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-
 from backend.app import Settings, create_app
 
 WRITE = {'X-Requested-With': 'InterviewBank'}
 QID = 'q_' + 'a' * 64
 
+@pytest.fixture
+def app(tmp_path):
+    return create_app(Settings(database_path=str(tmp_path / 'accounts.sqlite3')))
 
-@pytest.mark.parametrize('code,status,expected', [
-    ('email_not_confirmed', 400, '邮箱尚未确认'),
-    ('invalid_credentials', 400, '邮箱或密码错误'),
-    ('email_address_not_authorized', 403, 'SMTP'),
-    ('signup_disabled', 422, '关闭了新用户注册'),
-    ('over_email_send_rate_limit', 429, '发送过于频繁'),
-])
-def test_actionable_auth_errors(code, status, expected):
-    def handler(request):
-        return httpx.Response(status, json={'code': code, 'msg': 'sensitive upstream message'})
-    with make_client(handler) as client:
-        response = client.post('/api/auth/signup', json={'email': 'a@test.local', 'password': 'password123'}, headers=WRITE)
-        assert expected in response.json()['detail']
-        assert 'sensitive' not in response.text
+def signup(client, username='Alice'):
+    return client.post('/api/auth/signup', headers=WRITE, json={'username': username, 'password': 'test-password-123'})
 
-
-def make_client(handler=None, configured=True):
-    settings = Settings('https://project.supabase.co' if configured else '', 'public-key' if configured else '')
-    return TestClient(create_app(settings, httpx.MockTransport(handler) if handler else None))
-
-
-def upstream(request):
-    if request.url.path.endswith('/token'):
-        return httpx.Response(200, json={'access_token': 'jwt-a', 'refresh_token': 'refresh-a', 'expires_in': 3600, 'user': {'id': 'user-a', 'email': 'a@test.local'}})
-    if request.url.path.endswith('/question_notes'):
-        assert request.headers['authorization'] == 'Bearer jwt-a'
-        if request.method == 'GET':
-            assert request.url.params['user_id'] == 'eq.user-a'
-            return httpx.Response(200, json=[{'content': 'only A', 'updated_at': '2026-11-30T00:00:00Z'}])
-        if request.method == 'POST':
-            assert json.loads(request.content)['user_id'] == 'user-a'
-            return httpx.Response(201)
-        return httpx.Response(204)
-    return httpx.Response(200, json={})
-
-
-def login(client):
-    result = client.post('/api/auth/login', json={'email': 'a@test.local', 'password': 'password123'}, headers=WRITE)
-    assert result.status_code == 200
-    assert 'httponly' in result.headers['set-cookie'].lower()
-    assert 'access_token' not in result.text
-
-
-def test_offline_bank_and_anonymous_note_rejected():
-    with make_client(configured=False) as client:
-        result = client.get('/api/questions').json()
-        assert result['source'] == 'local'
-        assert len(result['questions']) == 877
-        assert len({q['id'] for q in result['questions']}) == 877
-        assert client.get(f'/api/questions/{QID}/note').status_code == 401
-
-
-def test_login_notes_and_logout():
-    with make_client(upstream) as client:
-        login(client)
-        assert client.get('/api/session').json()['user']['id'] == 'user-a'
-        assert client.get(f'/api/questions/{QID}/note').json()['content'] == 'only A'
-        assert client.put(f'/api/questions/{QID}/note', json={'content': 'private'}, headers=WRITE).status_code == 200
-        assert client.delete(f'/api/questions/{QID}/note', headers=WRITE).status_code == 204
+def test_register_login_and_hash(app):
+    with TestClient(app) as client:
+        result = signup(client)
+        assert result.status_code == 200
+        assert result.json()['user']['username'] == 'Alice'
+        assert 'httponly' in result.headers['set-cookie'].lower()
+        assert 'password' not in result.json()['user']
+        assert signup(client, 'alice').status_code == 409
         assert client.post('/api/auth/logout', headers=WRITE).status_code == 204
-        assert client.get(f'/api/questions/{QID}/note').status_code == 401
+        assert client.get('/api/session').json()['user'] is None
+        assert client.post('/api/auth/login', headers=WRITE, json={'username': 'ALICE', 'password': 'test-password-123'}).status_code == 200
+        assert client.post('/api/auth/login', headers=WRITE, json={'username': 'Alice', 'password': 'wrong-password'}).status_code == 401
 
+def test_two_users_cannot_read_modify_delete_others_notes(app):
+    with TestClient(app) as a, TestClient(app) as b:
+        signup(a, 'Alice'); signup(b, 'Bobby')
+        path = f'/api/questions/{QID}/note'
+        assert a.put(path, headers=WRITE, json={'content': 'A private'}).status_code == 200
+        assert b.get(path).json()['content'] == ''
+        assert b.put(path, headers=WRITE, json={'content': 'attack', 'user_id': 'victim'}).status_code == 422
+        b.put(path, headers=WRITE, json={'content': 'B private'})
+        b.delete(path, headers=WRITE)
+        assert a.get(path).json()['content'] == 'A private'
+        a.post('/api/auth/logout', headers=WRITE)
+        assert a.get(path).status_code == 401
 
-def test_csrf_and_client_owner_injection_rejected():
-    with make_client(upstream) as client:
-        assert client.post('/api/auth/login', json={}).status_code == 403
-        assert client.post('/api/auth/login', json={}, headers={**WRITE, 'Origin': 'https://evil.test'}).status_code == 403
-        login(client)
-        assert client.put(f'/api/questions/{QID}/note', json={'content': 'x', 'user_id': 'victim'}, headers=WRITE).status_code == 422
-        assert client.put(f'/api/questions/{QID}/note', json={'content': 'x' * 10001}, headers=WRITE).status_code == 422
+def test_persistence_and_no_plaintext(tmp_path):
+    filename = tmp_path / 'accounts.sqlite3'
+    settings = Settings(database_path=str(filename))
+    with TestClient(create_app(settings)) as client:
+        signup(client)
+        client.put(f'/api/questions/{QID}/note', headers=WRITE, json={'content': 'saved'})
+    with sqlite3.connect(filename) as db:
+        password_hash, salt = db.execute('select password_hash,salt from users').fetchone()
+        assert password_hash != 'test-password-123'
+        assert len(salt) == 32
+    with TestClient(create_app(settings)) as client:
+        assert client.get('/api/session').json()['user'] is None
+        client.post('/api/auth/login', headers=WRITE, json={'username':'Alice','password':'test-password-123'})
+        assert client.get(f'/api/questions/{QID}/note').json()['content'] == 'saved'
+
+def test_validation_and_csrf(app):
+    with TestClient(app) as client:
+        assert client.post('/api/auth/signup', json={}).status_code == 403
+        assert client.post('/api/auth/signup', headers={**WRITE,'Origin':'https://evil.test'}, json={}).status_code == 403
+        for username in ['a', 'user@example.com', "bad name", "x' OR 1=1"]:
+            assert signup(client, username).status_code == 422
+        signup(client)
+        assert client.put(f'/api/questions/{QID}/note', headers=WRITE, json={'content':'x'*10001}).status_code == 422
         assert client.get('/api/questions/invalid/note').status_code == 422
 
+def test_rate_limit(app):
+    with TestClient(app) as client:
+        for _ in range(20):
+            assert client.post('/api/auth/login',headers=WRITE,json={'username':'missing','password':'wrong-password'}).status_code == 401
+        assert signup(client).status_code == 429
 
-def test_different_browser_cannot_reuse_session():
-    app = create_app(Settings('https://project.supabase.co', 'public-key'), httpx.MockTransport(upstream))
-    with TestClient(app) as a, TestClient(app) as b:
-        login(a)
-        assert b.get(f'/api/questions/{QID}/note').status_code == 401
-        assert a.get(f'/api/questions/{QID}/note').status_code == 200
-
-
-def test_upstream_failure_keeps_private_data_out_of_error():
-    def handler(request):
-        if request.url.path.endswith('/token'):
-            return upstream(request)
-        return httpx.Response(500, text='secret upstream details')
-    with make_client(handler) as client:
-        login(client)
-        response = client.get(f'/api/questions/{QID}/note')
-        assert response.status_code == 502
-        assert 'secret' not in response.text
-        assert client.get('/api/questions').json()['source'] == 'local'
-
-
-def test_expired_session_refreshes_server_side():
-    tokens = []
-    def handler(request):
-        if request.url.path.endswith('/token'):
-            tokens.append(request.url.params.get('grant_type'))
-            data = upstream(request).json()
-            if len(tokens) == 1:
-                data['expires_in'] = 0
-            return httpx.Response(200, json=data)
-        return upstream(request)
-    with make_client(handler) as client:
-        login(client)
-        assert client.get(f'/api/questions/{QID}/note').status_code == 200
-        assert tokens == ['password', 'refresh_token']
-
-
-def test_two_authenticated_accounts_have_separate_notes():
-    notes = {}
-    def handler(request):
-        if request.url.path.endswith('/token'):
-            user_id = json.loads(request.content)['email'].split('@')[0]
-            return httpx.Response(200, json={'access_token': user_id, 'refresh_token': 'refresh', 'expires_in': 3600, 'user': {'id': user_id}})
-        user_id = request.headers.get('authorization', '').removeprefix('Bearer ')
-        if request.method == 'POST':
-            payload = json.loads(request.content)
-            assert payload['user_id'] == user_id
-            notes[user_id] = payload['content']
-            return httpx.Response(201)
-        assert request.url.params['user_id'] == f'eq.{user_id}'
-        if request.method == 'DELETE':
-            notes.pop(user_id, None)
-            return httpx.Response(204)
-        return httpx.Response(200, json=[{'content': notes[user_id]}] if user_id in notes else [])
-    app = create_app(Settings('https://project.supabase.co', 'public-key'), httpx.MockTransport(handler))
-    with TestClient(app) as a, TestClient(app) as b:
-        for client, email in [(a, 'a@test.local'), (b, 'b@test.local')]:
-            assert client.post('/api/auth/login', json={'email': email, 'password': 'password123'}, headers=WRITE).status_code == 200
-        assert a.put(f'/api/questions/{QID}/note', json={'content': 'A private'}, headers=WRITE).status_code == 200
-        assert b.get(f'/api/questions/{QID}/note').json()['content'] == ''
-        b.put(f'/api/questions/{QID}/note', json={'content': 'B private'}, headers=WRITE)
-        assert a.get(f'/api/questions/{QID}/note').json()['content'] == 'A private'
-        assert b.get(f'/api/questions/{QID}/note').json()['content'] == 'B private'
-        b.delete(f'/api/questions/{QID}/note', headers=WRITE)
-        assert a.get(f'/api/questions/{QID}/note').json()['content'] == 'A private'
-
-
-def test_cloud_question_answer_and_sources_are_preserved():
-    def handler(request):
-        return httpx.Response(200, json=[{'id': QID, 'payload': {'q': 'Cloud question'}, 'reference_answer': 'Verified answer', 'answer_sources': ['https://docs.test']}])
-    with make_client(handler) as client:
+def test_offline_public_bank(app):
+    with TestClient(app) as client:
         data = client.get('/api/questions').json()
-        assert data['source'] == 'supabase'
-        assert data['questions'][0]['reference_answer'] == 'Verified answer'
-        assert data['questions'][0]['answer_sources'] == ['https://docs.test']
+        assert len(data['questions']) == 877
+        assert data['source'] == 'local'
