@@ -4,6 +4,24 @@ import { createServer } from 'vite'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 
+test('mobile study renders exactly one question and four navigation destinations', async () => {
+  const server = await createServer({ server: { middlewareMode: true } })
+  try {
+    const { default: MobileStudy } = await server.ssrLoadModule('/src/components/MobileStudy.vue')
+    const html = await renderToString(createSSRApp(MobileStudy, {
+      questions: [{ id: 'first', q: 'FIRST_QUESTION' }, { id: 'second', q: 'SECOND_QUESTION' }],
+      categories: [], sources: [], filters: { cat: 'all', src: 'all', kw: '', sort: 'default', tags: [] },
+      done: {}, drafts: {}, user: null, epoch: 0, theme: 'light',
+    }))
+    assert.ok(html.includes('FIRST_QUESTION'))
+    assert.ok(!html.includes('SECOND_QUESTION'))
+    assert.equal((html.match(/<article/g) || []).length, 1)
+    assert.ok(!html.includes('退出登录'))
+    for (const label of ['刷题', '备考', '资料', '我的', '上一题', '下一题']) assert.ok(html.includes(label))
+    assert.ok(/disabled[^>]*>← 上一题/.test(html))
+  } finally { await server.close() }
+})
+
 test('real Vue question component escapes content and rejects unsafe reference links', async () => {
   const server = await createServer({ server: { middlewareMode: true } })
   try {

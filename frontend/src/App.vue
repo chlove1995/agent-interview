@@ -2,6 +2,8 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import AuthPanel from './components/AuthPanel.vue'
 import QuestionCard from './components/QuestionCard.vue'
+import MobileStudy from './components/MobileStudy.vue'
+import './mobile-study.css'
 import { api } from './api.js'
 import { exportMarkdown, filterQuestions, migrateDone } from './bank.js'
 import guide from './guide.html?raw'
@@ -10,6 +12,11 @@ const questions = ref([]), categories = ref([]), sources = ref([])
 const user = ref(null), configured = ref(false), loading = ref(true), error = ref(''), warning = ref(''), source = ref('local')
 const view = ref('bank'), page = ref(1), openIds = ref(new Set()), done = ref({}), drafts = ref({})
 const mobileFiltersOpen = ref(false)
+const mobileQuery = window.matchMedia('(max-width: 600px)')
+const isMobile = ref(mobileQuery.matches)
+function syncViewport(event) { isMobile.value = event.matches }
+onMounted(() => mobileQuery.addEventListener('change', syncViewport))
+onUnmounted(() => mobileQuery.removeEventListener('change', syncViewport))
 const accountEpoch = ref(0)
 const filters = reactive({ cat: 'all', src: 'all', tags: [], kw: '', sort: 'default' })
 const theme = ref(readPreference('agent_bank_theme', 'light'))
@@ -31,7 +38,7 @@ function setSession(next) {
   drafts.value = {}
   loadProgress()
 }
-function updateDraft(id, draft) { if (user.value && user.value.id === draft.owner) drafts.value[id] = draft }
+function updateDraft(id, draft) { if (user.value && user.value.id === draft.owner) drafts.value[draft.questionId || id] = draft }
 const hasUnsaved = computed(() => Object.values(drafts.value).some(draft => draft.dirty))
 const filtered = computed(() => filterQuestions(questions.value, filters, done.value))
 const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
@@ -83,6 +90,8 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); wi
 </script>
 
 <template>
+  <MobileStudy v-if="isMobile" :questions="filtered" :categories="categories" :sources="sources" :filters="filters" :done="done" :drafts="drafts" :user="user" :epoch="accountEpoch" :loading="loading" :error="error" :warning="warning" :theme="theme" @session="setSession" @draft="updateDraft" @mark="toggleDone" @theme="theme = $event" @download="download" @retry="load" />
+  <template v-else>
   <header class="masthead">
     <div class="mast-in">
       <div><div class="brand">INTERVIEW BANK · 2026</div><h1>Agent 应用开发 · 面试题库</h1><p class="dek">公开面经、大厂真题与答题骨架。结合参考资料和自己的私人备注，建立有依据的面试回答。</p></div>
@@ -133,4 +142,5 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); wi
       </template>
     </main>
   </div>
+  </template>
 </template>

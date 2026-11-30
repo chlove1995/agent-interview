@@ -10,7 +10,7 @@ const q = computed(() => props.question)
 const referenceLinks = computed(() => (Array.isArray(q.value.answer_sources) ? q.value.answer_sources : []).filter(link => typeof link === 'string' && /^https:\/\//i.test(link)))
 const text = computed(() => q.value.reference_answer || plainText(q.value.a))
 
-function update(patch) { emit('draft', { ...props.draft, ...patch, owner: props.user?.id }) }
+function update(patch) { emit('draft', { ...props.draft, ...patch, owner: props.user?.id, questionId: q.value.id }) }
 async function loadNote() {
   if (props.draft?.loaded || busy.value) return
   busy.value = true
