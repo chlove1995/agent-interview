@@ -9,6 +9,7 @@ import guide from './guide.html?raw'
 const questions = ref([]), categories = ref([]), sources = ref([])
 const user = ref(null), configured = ref(false), loading = ref(true), error = ref(''), warning = ref(''), source = ref('local')
 const view = ref('bank'), page = ref(1), openIds = ref(new Set()), done = ref({}), drafts = ref({})
+const mobileFiltersOpen = ref(false)
 const accountEpoch = ref(0)
 const filters = reactive({ cat: 'all', src: 'all', tags: [], kw: '', sort: 'default' })
 const theme = ref(readPreference('agent_bank_theme', 'light'))
@@ -95,8 +96,10 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); wi
     </div>
   </header>
   <div class="shell">
-    <aside class="sidebar">
+    <aside class="sidebar" :class="{ 'mobile-filters-open': mobileFiltersOpen }">
       <p class="side-title">视图</p><nav class="views" aria-label="视图"><button v-for="[key, label] in [['bank', '题库'], ['guide', '备考笔记'], ['sources', '资料出处']]" :key="key" class="view" :class="{ on: view === key }" @click="view = key">{{ label }}</button></nav>
+      <button class="btn mobile-filter-toggle" :aria-expanded="mobileFiltersOpen" aria-controls="category-filters" @click="mobileFiltersOpen = !mobileFiltersOpen"><span>{{ currentCategory?.n.replace(/^\d+\s*/, '') || '全部题目' }}<small v-if="filters.tags.length || filters.src !== 'all'"> · 已筛选</small></span><span>{{ mobileFiltersOpen ? '收起 ↑' : '分类与筛选 ↓' }}</span></button>
+      <div id="category-filters" class="category-filters">
       <p class="side-title">主题分类</p><div class="catlist">
         <button class="cat" :class="{ on: filters.cat === 'all' }" @click="filters.cat = 'all'; view = 'bank'"><i>◈</i>全部题目<em>{{ questions.length }}</em></button>
         <button v-for="(category, i) in categories" :key="category.k" class="cat" :class="{ on: filters.cat === category.k }" @click="filters.cat = category.k; view = 'bank'"><i>{{ String(i + 1).padStart(2, '0') }}</i>{{ category.n.replace(/^\d+\s*/, '') }}<em>{{ categoryCounts[category.k] }}</em></button>
@@ -106,6 +109,7 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); wi
         <label v-for="[value, label] in [['hot', '只看高频'], ['new', '只看新热点'], ['deep', '只看进阶'], ['done', '只看已掌握']]" :key="value" class="chk"><input v-model="filters.tags" type="checkbox" :value="value">{{ label }}</label>
       </div>
       <div class="prog"><div class="prog-txt"><span>刷题进度 · 本机账号缓存</span><span>{{ percent }}%</span></div><div class="bar"><i :style="{ width: `${percent}%` }"></i></div></div>
+      </div>
     </aside>
     <main class="reader">
       <p v-if="loading" class="notice" role="status">正在加载题库…</p>
