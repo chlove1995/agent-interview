@@ -1,0 +1,132 @@
+<script setup>
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import AuthPanel from './components/AuthPanel.vue'
+import QuestionCard from './components/QuestionCard.vue'
+import { api } from './api.js'
+import { exportMarkdown, filterQuestions, migrateDone } from './bank.js'
+import guide from './guide.html?raw'
+
+const questions = ref([]), categories = ref([]), sources = ref([])
+const user = ref(null), configured = ref(false), loading = ref(true), error = ref(''), warning = ref(''), source = ref('local')
+const view = ref('bank'), page = ref(1), openIds = ref(new Set()), done = ref({}), drafts = ref({})
+const accountEpoch = ref(0)
+const filters = reactive({ cat: 'all', src: 'all', tags: [], kw: '', sort: 'default' })
+const theme = ref(readPreference('agent_bank_theme', 'light'))
+const density = ref(readPreference('agent_bank_density', 'comfortable'))
+const pageSize = 20
+
+function readPreference(key, fallback) { try { return localStorage.getItem(key) || fallback } catch { return fallback } }
+function persist(key, value) { try { localStorage.setItem(key, value) } catch { /* Reading works without local storage. */ } }
+const progressKey = () => `agent_bank_progress_v3:${user.value?.id || 'guest'}`
+function loadProgress() {
+  try {
+    const stored = localStorage.getItem(progressKey())
+    done.value = stored ? JSON.parse(stored) : !user.value ? migrateDone(questions.value, JSON.parse(localStorage.getItem('agent_bank_done_v2') || localStorage.getItem('agent_bank_done') || '{}')) : {}
+  } catch { done.value = {} }
+}
+function setSession(next) {
+  accountEpoch.value++
+  user.value = next
+  drafts.value = {}
+  loadProgress()
+}
+function updateDraft(id, draft) { if (user.value && user.value.id === draft.owner) drafts.value[id] = draft }
+const hasUnsaved = computed(() => Object.values(drafts.value).some(draft => draft.dirty))
+const filtered = computed(() => filterQuestions(questions.value, filters, done.value))
+const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
+const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const knownCount = computed(() => questions.value.filter(q => done.value[q.id]).length)
+const percent = computed(() => questions.value.length ? Math.round(knownCount.value / questions.value.length * 100) : 0)
+const currentCategory = computed(() => categories.value.find(c => c.k === filters.cat))
+const pageNumbers = computed(() => [...new Set([1, pages.value, page.value - 2, page.value - 1, page.value, page.value + 1, page.value + 2])].filter(n => n >= 1 && n <= pages.value).sort((a, b) => a - b))
+const categoryCounts = computed(() => Object.fromEntries(categories.value.map(c => [c.k, questions.value.filter(q => q.c === c.k).length])))
+const counters = computed(() => [
+  [questions.value.length, '题目总数'], [questions.value.filter(q => q.src === 'local').length, '本地面经真题'],
+  [questions.value.filter(q => q.lv === 'hot').length, '高频必问'], [knownCount.value, '已掌握'],
+])
+watch(filters, () => { page.value = 1 }, { deep: true })
+watch(pages, n => { if (page.value > n) page.value = n })
+watch(theme, value => { document.documentElement.dataset.theme = value; persist('agent_bank_theme', value) }, { immediate: true })
+watch(density, value => { document.documentElement.dataset.density = value; persist('agent_bank_density', value) }, { immediate: true })
+
+function toggleOpen(id) { const ids = new Set(openIds.value); ids.has(id) ? ids.delete(id) : ids.add(id); openIds.value = ids }
+function toggleDone(id) {
+  const next = { ...done.value }
+  if (next[id]) delete next[id]; else next[id] = true
+  done.value = next
+  persist(progressKey(), JSON.stringify(next))
+}
+function goPage(value) { page.value = value; window.scrollTo({ top: 0, behavior: 'smooth' }) }
+function download() {
+  const blob = new Blob([exportMarkdown(questions.value, categories.value)], { type: 'text/markdown;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url; anchor.download = 'Agent应用开发面试题库.md'; anchor.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+async function load() {
+  loading.value = true; error.value = ''
+  try {
+    const [health, data, session] = await Promise.all([api('/health'), api('/questions'), api('/session')])
+    configured.value = health.supabase_configured
+    questions.value = data.questions; categories.value = data.categories; sources.value = data.sources
+    source.value = data.source; warning.value = data.warning
+    setSession(session.user)
+  } catch { error.value = '题库加载失败，请确认 Python 后端正在运行，然后重试。' }
+  finally { loading.value = false }
+}
+function beforeUnload(event) { if (hasUnsaved.value) { event.preventDefault(); event.returnValue = '' } }
+function expired() { setSession(null) }
+onMounted(() => { load(); window.addEventListener('beforeunload', beforeUnload); window.addEventListener('session-expired', expired) })
+onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('session-expired', expired) })
+</script>
+
+<template>
+  <header class="masthead">
+    <div class="mast-in">
+      <div><div class="brand">INTERVIEW BANK · 2026</div><h1>Agent 应用开发 · 面试题库</h1><p class="dek">公开面经、大厂真题与答题骨架。结合参考资料和自己的私人备注，建立有依据的面试回答。</p></div>
+      <div class="mast-right">
+        <div class="counters"><div v-for="[count, label] in counters" :key="label" class="counter"><b>{{ count }}</b><span>{{ label }}</span></div></div>
+        <div class="controls">
+          <span class="ctl-label">疏密</span><div class="ctl-group"><button v-for="[value, label] in [['compact', '紧凑'], ['comfortable', '舒适'], ['airy', '宽松']]" :key="value" class="ctl" :class="{ on: density === value }" :aria-pressed="density === value" @click="density = value">{{ label }}</button></div>
+          <div class="ctl-group"><button v-for="[value, label] in [['light', '日间'], ['dark', '夜间']]" :key="value" class="ctl" :class="{ on: theme === value }" :aria-pressed="theme === value" @click="theme = value">{{ label }}</button></div>
+        </div>
+      </div>
+    </div>
+  </header>
+  <div class="shell">
+    <aside class="sidebar">
+      <p class="side-title">视图</p><nav class="views" aria-label="视图"><button v-for="[key, label] in [['bank', '题库'], ['guide', '备考笔记'], ['sources', '资料出处']]" :key="key" class="view" :class="{ on: view === key }" @click="view = key">{{ label }}</button></nav>
+      <p class="side-title">主题分类</p><div class="catlist">
+        <button class="cat" :class="{ on: filters.cat === 'all' }" @click="filters.cat = 'all'; view = 'bank'"><i>◈</i>全部题目<em>{{ questions.length }}</em></button>
+        <button v-for="(category, i) in categories" :key="category.k" class="cat" :class="{ on: filters.cat === category.k }" @click="filters.cat = category.k; view = 'bank'"><i>{{ String(i + 1).padStart(2, '0') }}</i>{{ category.n.replace(/^\d+\s*/, '') }}<em>{{ categoryCounts[category.k] }}</em></button>
+      </div>
+      <p class="side-title">筛选</p><div class="filters">
+        <label v-for="[value, label] in [['all', '来源不限'], ['web', '仅网上题库'], ['local', '仅本地面经']]" :key="value" class="chk"><input v-model="filters.src" type="radio" name="source" :value="value">{{ label }}</label>
+        <label v-for="[value, label] in [['hot', '只看高频'], ['new', '只看新热点'], ['deep', '只看进阶'], ['done', '只看已掌握']]" :key="value" class="chk"><input v-model="filters.tags" type="checkbox" :value="value">{{ label }}</label>
+      </div>
+      <div class="prog"><div class="prog-txt"><span>刷题进度 · 本机账号缓存</span><span>{{ percent }}%</span></div><div class="bar"><i :style="{ width: `${percent}%` }"></i></div></div>
+    </aside>
+    <main class="reader">
+      <p v-if="loading" class="notice" role="status">正在加载题库…</p>
+      <div v-else-if="error" class="notice" role="alert">{{ error }} <button class="btn" @click="load">重试</button></div>
+      <template v-else>
+        <p class="cloud-notice" role="status">{{ warning || `云端题库已连接 · ${questions.length} 题` }}</p>
+        <AuthPanel :user="user" :configured="configured" @session="setSession" />
+        <template v-if="view === 'bank'">
+          <div class="searchwrap"><span class="searchicon" aria-hidden="true">⌕</span><label class="sr-only" for="q">搜索题目、公司和关键词</label><input id="q" v-model="filters.kw" type="search" placeholder="搜题目、公司、关键词：MCP / 死循环 / 字节…"><button class="btn" @click="openIds = new Set(visible.map(q => q.id))">展开本页</button><button class="btn" @click="openIds = new Set()">收起</button><button class="btn solid" @click="download">导出 Markdown</button></div>
+          <div class="sec-head"><h2>{{ currentCategory?.n || '全部题目' }}</h2><p>{{ currentCategory?.d || '按主题浏览，每页 20 题。参考答案由管理员核验维护；原有答题骨架供练习参考。' }}</p></div>
+          <div class="resultline"><span class="count">共 {{ filtered.length }} 题 · 第 {{ page }} / {{ pages }} 页 · 本页 {{ visible.length }} 题</span><label>排序 <select v-model="filters.sort" class="sortsel"><option value="default">默认顺序</option><option value="freq">出现频次</option><option value="local">本地真题</option><option value="todo">未掌握优先</option></select></label></div>
+          <div class="qlist">
+            <QuestionCard v-for="(question, i) in visible" :key="`${accountEpoch}:${question.id}`" :question="question" :number="(page - 1) * pageSize + i + 1" :done="!!done[question.id]" :open="openIds.has(question.id)" :user="user" :draft="drafts[question.id]" @toggle="toggleOpen(question.id)" @mark="toggleDone(question.id)" @draft="updateDraft(question.id, $event)" />
+            <p v-if="!visible.length" class="notice">没有匹配的题目。换个关键词，或调整筛选条件。</p>
+          </div>
+          <nav class="pager" aria-label="题目分页"><button class="pg" :disabled="page === 1" @click="goPage(page - 1)">← 上一页</button><template v-for="(n, i) in pageNumbers" :key="n"><span v-if="i && n - pageNumbers[i - 1] > 1">…</span><button class="pg" :class="{ on: page === n }" :aria-current="page === n ? 'page' : undefined" @click="goPage(n)">{{ n }}</button></template><button class="pg" :disabled="page === pages" @click="goPage(page + 1)">下一页 →</button><span class="pginfo">每页 {{ pageSize }} 题</span></nav>
+        </template>
+        <!-- guide is a bundled static document, never database or user HTML. -->
+        <section v-else-if="view === 'guide'" class="prose" v-html="guide"></section>
+        <section v-else class="prose"><h2>资料出处</h2><p>题目来自公开面经和题库，出题公司仅作为来源参考。原有答题骨架未经逐题核验，公共参考答案请结合官方文档使用。</p><div class="reslist"><a v-for="[label, link] in sources" :key="link" :href="/^https?:\/\//i.test(link) ? link : undefined" target="_blank" rel="noopener noreferrer">{{ label }} ↗</a></div><p>本地 881 篇面经合并整理，原始题目出处保留在各题信息中。</p></section>
+      </template>
+    </main>
+  </div>
+</template>
