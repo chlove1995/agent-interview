@@ -1,0 +1,21 @@
+.app-confirm-dialog{
+  --van-dialog-width: min(340px, calc(100vw - 40px));
+  --van-dialog-radius: 24px;
+  --van-dialog-background: #fff;
+  --van-dialog-header-font-weight: 650;
+  --van-dialog-message-font-size: 14px;
+  --van-dialog-message-line-height: 1.8;
+  --van-dialog-confirm-button-text-color: #6550ed;
+  --van-dialog-cancel-button-text-color: #777d95;
+  --van-dialog-has-title-message-text-color: #646b83;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  box-shadow: 0 20px 70px #27214e30;
+}
+.app-confirm-dialog .van-dialog__header{padding-top:26px}
+.app-confirm-dialog .van-dialog__message{padding:18px 24px 26px}
+.app-confirm-dialog .van-dialog__footer{padding:0 16px 16px;gap:10px}
+.app-confirm-dialog .van-dialog__footer:after,.app-confirm-dialog .van-dialog__footer .van-button:after{display:none}
+.app-confirm-dialog .van-button{border-radius:13px;height:44px;background:#f0f1f8}
+.app-confirm-dialog .van-dialog__confirm{background:linear-gradient(115deg,#6377ff,#7845ef);color:white}
+html[data-theme=dark] .app-confirm-dialog{--van-dialog-background:#252b43;--van-dialog-has-title-message-text-color:#c4c7de;--van-text-color:#e9eafb}
+html[data-theme=dark] .app-confirm-dialog .van-dialog__cancel{background:#343a54;color:#c4c7de}

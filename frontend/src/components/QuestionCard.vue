@@ -1,4 +1,5 @@
 <script setup>
+import { confirmNoteDeletion } from '../confirm.js'
 import { computed, ref, watch } from 'vue'
 import { api } from '../api.js'
 import { levels, plainText } from '../bank.js'
@@ -37,7 +38,7 @@ async function loadNote() {
 }
 async function saveNote(remove = false) {
   if (busy.value || !props.draft?.loaded) return
-  if (remove && !window.confirm('确定删除本题备注和当前草稿？')) return
+  if (remove && !await confirmNoteDeletion()) return
   const value = props.draft.value
   busy.value = true
   update({ message: remove ? '正在删除…' : '正在保存…' })
