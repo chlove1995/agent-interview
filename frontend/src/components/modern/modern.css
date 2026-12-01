@@ -86,4 +86,61 @@ html[data-theme=dark] .app-hero:after{background:linear-gradient(transparent,#30
 @media(min-width:1100px){.hero-copy h1{font-size:42px}.hero-inner{padding-left:28px}.modern-main{max-width:1000px}.hero-inner{max-width:1000px}.study-question{padding:30px 36px}.question-heading h2{font-size:26px}.quick-categories{margin-left:0;max-width:690px}.robot-mascot{right:95px;width:240px}.modern-main .question-directory{max-width:850px;margin:auto}.study-controls{max-width:945px}.bottom-tabs{max-width:944px}.hero-search{margin-bottom:26px}.knowledge-grid{grid-template-columns:repeat(4,1fr)}.modern-app .question-import{max-width:760px;margin:auto}}
 @media(max-width:359px){.hero-copy h1{font-size:26px}.hero-copy>p{font-size:10px}.robot-mascot{width:120px;right:-7px;top:22px}.modern-main{padding-left:11px;padding-right:11px}.quick-icon{width:43px;height:43px}.quick-categories button{font-size:10px}.question-heading h2{font-size:18px}.study-controls{gap:6px;padding-left:9px;padding-right:9px}.study-controls button{font-size:11px}.bottom-tabs button{font-size:9px}.filter-grid{grid-template-columns:1fr}.hero-copy{max-width:85%}}
 @media(prefers-reduced-motion:reduce){.modern-app *,.modern-app *:before,.modern-app *:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+/* Reference layout: scale the mobile composition without enlarging its whitespace. */
+@media screen and (max-width:600px){
+  .modern-app{--dock-height:calc(126px + env(safe-area-inset-bottom,0px));-webkit-text-size-adjust:100%;text-size-adjust:100%}
+  .app-hero,.hero-inner{min-height:156px}
+  .hero-inner{padding:32px 18px 58px}
+  .hero-eyebrow{display:none}
+  .hero-copy{max-width:79%}
+  .hero-copy h1{font-size:26px;line-height:1.25;font-weight:650;letter-spacing:-.025em;margin-bottom:8px}
+  .hero-copy>p{font-size:12px;line-height:1.5;max-width:100%;white-space:nowrap}
+  .robot-mascot{width:134px;height:142px;top:0;right:27px}
+  .hero-profile{top:23px;right:16px;width:28px;height:28px}
+  .modern-main{padding:0 10px 20px}
+  .hero-search{margin-top:-56px;margin-bottom:16px;gap:10px}
+  .search-field{height:44px;padding:0 16px;border-radius:25px;gap:10px}
+  .search-field input{font-size:14px;padding:8px 0}
+  .filter-button{min-width:74px;font-size:14px;border-radius:25px}
+  .quick-categories{margin:0 0 16px;gap:6px}
+  .quick-categories button{font-size:12px;font-weight:500;gap:8px;padding:2px 0 3px;line-height:1.4}
+  .quick-icon{width:44px;height:40px;border-radius:14px}
+  .quick-icon svg{width:25px;height:25px}
+  .study-context{margin:0 4px 10px;font-size:10px}
+  .reading-progress{display:none}
+  .study-question{padding:13px 10px 14px;border-radius:21px;border-width:2px}
+  .question-meta{margin:0 4px 16px;font-size:11px;line-height:1.5}
+  .question-number{font-size:12px;padding:4px 10px;border-radius:10px}
+  .question-heading{gap:6px;margin:0 4px 20px}
+  .question-heading h2{font-size:17px;line-height:1.5;font-weight:600;letter-spacing:0}
+  .favorite-button{width:25px;min-width:25px;min-height:32px;padding:0}
+  .favorite-button svg{width:21px;height:21px}
+  .answer-switch{padding:2px;border-radius:16px;margin-bottom:11px}
+  .answer-switch button{font-size:15px;min-height:34px;gap:7px;border-radius:14px}
+  .answer-switch svg{width:20px;height:20px}
+  .answer-surface{padding:14px 14px 10px;border-radius:17px}
+  .answer-surface h3{font-size:14px;line-height:1.5;margin-bottom:13px}
+  .answer-prose{font-size:14px;line-height:1.55;letter-spacing:.015em;color:var(--ink);text-wrap:wrap}
+  .answer-footer{margin-top:8px}
+  .study-controls{padding:7px 10px 12px;gap:10px;grid-template-columns:.9fr 1.1fr 1.05fr}
+  .study-controls button{min-height:40px;border-radius:18px;font-size:14px;font-weight:500}
+  .bottom-tabs{padding:7px 8px calc(8px + env(safe-area-inset-bottom,0px));border-radius:25px 25px 0 0}
+  .bottom-tabs button{min-height:45px;font-size:11px;gap:3px;line-height:1.4}
+  .tab-icon{height:29px;width:33px}
+  .tab-icon svg{width:25px;height:25px}
+  .add-tab .tab-icon{width:32px;height:32px;margin-top:-4px}
+  .add-tab .tab-icon svg{width:26px;height:26px}
+  .hero-small .hero-inner{min-height:120px;padding-bottom:24px}
+  .app-hero.hero-small{min-height:120px}
+}
+@media screen and (max-width:359px){
+  .hero-copy h1{font-size:23px}.hero-copy>p{font-size:10px}
+  .robot-mascot{right:17px;width:115px}
+  .search-field{padding:0 11px;gap:7px}.search-field input{font-size:12px}
+  .filter-button{min-width:64px;font-size:12px}
+  .quick-categories button{font-size:10px}
+  .question-heading h2{font-size:16px}
+  .study-controls button{font-size:12px}
+  .bottom-tabs button{font-size:9px}
+}
 @media print{.app-hero,.hero-search,.quick-categories,.app-dock,.study-context,.reading-progress,.filter-sheet,.favorite-button,.answer-switch,.answer-footer{display:none!important}.modern-app{padding:0;background:white}.modern-main{width:100%;padding:0}.study-question{box-shadow:none;border:0}.answer-surface{display:block!important}.note-surface{display:none!important}}
