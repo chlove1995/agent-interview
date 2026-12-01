@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import AuthPanel from './components/AuthPanel.vue'
 import QuestionCard from './components/QuestionCard.vue'
 import QuestionImport from './components/QuestionImport.vue'
-import MobileStudy from './components/MobileStudy.vue'
+import MobileStudy from './components/modern/StudyApp.vue'
 import './mobile-study.css'
 import { api } from './api.js'
 import { exportMarkdown, filterQuestions, migrateDone } from './bank.js'
@@ -13,7 +13,7 @@ const questions = ref([]), categories = ref([]), sources = ref([])
 const user = ref(null), configured = ref(false), loading = ref(true), error = ref(''), warning = ref(''), source = ref('local')
 const view = ref('bank'), page = ref(1), openIds = ref(new Set()), done = ref({}), drafts = ref({})
 const mobileFiltersOpen = ref(false)
-const mobileQuery = window.matchMedia('(max-width: 600px)')
+const mobileQuery = window.matchMedia('(min-width: 0px)')
 const isMobile = ref(mobileQuery.matches)
 function syncViewport(event) { isMobile.value = event.matches }
 onMounted(() => mobileQuery.addEventListener('change', syncViewport))
@@ -98,7 +98,7 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); wi
 </script>
 
 <template>
-  <MobileStudy v-if="isMobile" :questions="filtered" :categories="categories" :sources="sources" :filters="filters" :done="done" :drafts="drafts" :user="user" :epoch="accountEpoch" :loading="loading" :error="error" :warning="warning" :theme="theme" @session="setSession" @draft="updateDraft" @mark="toggleDone" @theme="theme = $event" @download="download" @retry="load" @imported="refreshQuestions" />
+  <MobileStudy v-if="isMobile" :questions="filtered" :all-questions="questions" :categories="categories" :sources="sources" :filters="filters" :done="done" :drafts="drafts" :user="user" :epoch="accountEpoch" :loading="loading" :error="error" :warning="warning" :theme="theme" @session="setSession" @draft="updateDraft" @mark="toggleDone" @theme="theme = $event" @download="download" @retry="load" @imported="refreshQuestions" />
   <template v-else>
   <header class="masthead">
     <div class="mast-in">
