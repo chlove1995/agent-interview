@@ -1,5 +1,9 @@
 export const levels = { hot: ['高频必问', 't-hot'], new: ['2026 新热点', 't-new'], deep: ['进阶 / 压轴', 't-deep'] }
 
+export function resetFilters(filters) {
+  Object.assign(filters, { cat: 'all', src: 'all', tags: [], kw: '', sort: 'default' })
+}
+
 export function plainText(value = '') {
   return String(value).replace(/<br\s*\/?\s*>/gi, '\n').replace(/<[^>]*>/g, '')
 }

@@ -4,6 +4,7 @@ import AuthPanel from './AuthPanel.vue'
 import QuestionCard from './QuestionCard.vue'
 import QuestionImport from './QuestionImport.vue'
 import guide from '../guide.html?raw'
+import { resetFilters } from '../bank.js'
 
 const props = defineProps({ questions: Array, categories: Array, sources: Array, filters: Object, done: Object, drafts: Object, user: Object, epoch: Number, loading: Boolean, error: String, warning: String, theme: String })
 const emit = defineEmits(['session', 'draft', 'mark', 'theme', 'download', 'retry', 'imported'])
@@ -28,6 +29,11 @@ function turn(delta) {
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 function switchTab(value) { tab.value = value; window.scrollTo({ top: 0 }) }
+function resetSearch() {
+  resetFilters(props.filters)
+  index.value = 0
+  panel.value = null
+}
 </script>
 
 <template>
@@ -62,6 +68,7 @@ function switchTab(value) { tab.value = value; window.scrollTo({ top: 0 }) }
           <label>来源<select v-model="filters.src"><option value="all">全部来源</option><option value="web">网上题库</option><option value="local">本地面经</option></select></label>
           <label>排序<select v-model="filters.sort"><option value="default">默认顺序</option><option value="freq">出现频次</option><option value="todo">只看未掌握</option></select></label>
           <div class="study-tags"><label v-for="[value, label] in [['hot','高频'],['new','新热点'],['deep','进阶'],['done','已掌握']]" :key="value"><input v-model="filters.tags" type="checkbox" :value="value">{{ label }}</label></div>
+          <button class="btn" @click="resetSearch">重置 · 查看全部题目</button>
           <button class="btn solid" @click="filtersOpen = false">开始刷题 · {{ questions.length }} 题</button>
         </section>
         <Transition name="question-page" mode="out-in">

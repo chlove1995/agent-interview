@@ -1,11 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { filterQuestions, exportMarkdown, migrateDone, plainText } from '../src/bank.js'
+import { filterQuestions, exportMarkdown, migrateDone, plainText, resetFilters } from '../src/bank.js'
 
 const questions = [
   { id: 'a', c: 'base', q: '什么是 Agent？', src: 'web', lv: 'hot', a: '<b>概念</b>', count: 1 },
   { id: 'b', c: 'tool', q: 'MCP 工具', src: 'local', count: 4, reference_answer: '调用协议' },
 ]
+test('reset removes all search constraints and restores the entire bank', () => {
+  const filters = { kw: 'missing', cat: 'tool', src: 'local', tags: ['done', 'hot'], sort: 'todo' }
+  resetFilters(filters)
+  assert.deepEqual(filters, { kw: '', cat: 'all', src: 'all', tags: [], sort: 'default' })
+  assert.equal(filterQuestions(questions, filters, { a: true, b: true }).length, questions.length)
+})
 test('combines keyword, source, category, tags and personal progress', () => {
   assert.equal(filterQuestions(questions, { kw: '调用' }, {}).length, 1)
   assert.equal(filterQuestions(questions, { cat: 'base', tags: ['hot'] }, {}).length, 1)
