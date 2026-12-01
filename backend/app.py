@@ -45,7 +45,9 @@ class Settings:
     @classmethod
     def from_env(cls):
         load_dotenv(ROOT / '.env')
-        return cls(os.getenv('SUPABASE_URL', '').rstrip('/'), os.getenv('SUPABASE_PUBLISHABLE_KEY', ''), os.getenv('COOKIE_SECURE', 'false').lower() == 'true')
+        return cls(os.getenv('SUPABASE_URL', '').rstrip('/'), os.getenv('SUPABASE_PUBLISHABLE_KEY', ''),
+                   os.getenv('COOKIE_SECURE', 'false').lower() == 'true',
+                   os.getenv('DATABASE_PATH', str(ROOT / 'backend' / 'storage' / 'accounts.sqlite3')))
 
 
 class Credentials(BaseModel):
