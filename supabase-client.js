@@ -53,7 +53,7 @@
     const enabled = ready && !!session;
     return `<section class="private-note" data-note="${esc(id)}">
       <b>我的私人备注</b><small>仅本人账号可见 · 最多 10,000 字 · 点击保存后同步</small>
-      <button class="btn" data-load-note ${enabled ? '' : 'disabled'}>查看 / 编辑我的备注</button>
+      <button class="btn" data-load-note ${enabled ? '' : 'disabled'}>查看 / 编辑理解</button>
       <div data-editor ${draft ? '' : 'hidden'}>
         <textarea aria-label="本题的私人备注" maxlength="10000" ${draft?.loaded ? '' : 'disabled'}>${esc(draft?.value || '')}</textarea>
         <button class="btn" data-save-note ${draft?.loaded && !draft?.saving ? '' : 'disabled'}>保存备注</button>

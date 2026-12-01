@@ -2,7 +2,7 @@ import sqlite3
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from backend.app import Settings, create_app
+from backend.app import Settings, create_app, read_data
 
 WRITE = {'X-Requested-With': 'InterviewBank'}
 QID = 'q_' + 'a' * 64
@@ -76,3 +76,38 @@ def test_offline_public_bank(app):
         data = client.get('/api/questions').json()
         assert len(data['questions']) == 877
         assert data['source'] == 'local'
+
+
+def test_feedback_is_private_per_user_and_question(tmp_path, monkeypatch):
+    monkeypatch.setenv('LLM_API_KEY', 'mock-key')
+    monkeypatch.setenv('LLM_MODEL', 'mock-model')
+    monkeypatch.setenv('LLM_BASE_URL', 'https://model.example/v1')
+    first, second = [q for q in read_data('questions') if q.get('reference_answer')][:2]
+    path = f'/api/questions/{first["id"]}'
+    calls = []
+
+    def model(request):
+        import json
+        inputs = json.loads(json.loads(request.content)['messages'][1]['content'])
+        calls.append(inputs)
+        return httpx.Response(200, json={'choices': [{'message': {'content': '评分：60/100\n遗漏重点：任务状态'}}]})
+
+    settings = Settings(database_path=str(tmp_path / 'feedback.sqlite3'))
+    with TestClient(create_app(settings, httpx.MockTransport(model))) as client:
+        assert client.get(path + '/feedback').status_code == 401
+        assert signup(client).status_code == 200
+        assert client.post(path + '/feedback', headers=WRITE).status_code == 422
+        assert client.put(path + '/note', headers=WRITE, json={'content': '我的理解'}).status_code == 200
+        result = client.post(path + '/feedback', headers=WRITE)
+        assert result.status_code == 200
+        assert calls == [{'题目': first['q'], '参考答案': first['reference_answer'], '我的理解': '我的理解'}]
+        assert client.get(f'/api/questions/{second["id"]}/feedback').json()['content'] == ''
+        assert client.put(path + '/note', headers=WRITE, json={'content': '修改后的理解'}).status_code == 200
+        assert client.get(path + '/feedback').json()['stale'] is True
+        assert client.post('/api/auth/logout', headers=WRITE).status_code == 204
+        assert signup(client, 'Bobby').status_code == 200
+        assert client.get(path + '/feedback').json()['content'] == ''
+
+    with TestClient(create_app(settings)) as client:
+        assert client.post('/api/auth/login', headers=WRITE, json={'username': 'Alice', 'password': 'test-password-123'}).status_code == 200
+        assert client.get(path + '/feedback').json()['content'] == '评分：60/100\n遗漏重点：任务状态'

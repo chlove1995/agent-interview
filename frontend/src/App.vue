@@ -73,23 +73,60 @@ function download() {
   anchor.href = url; anchor.download = 'Agent应用开发面试题库.md'; anchor.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+let bankRequest = 0
+
+function applyBank(data) {
+  questions.value = data.questions
+  categories.value = data.categories
+  sources.value = data.sources
+  source.value = data.source
+  warning.value = data.warning || ''
+  loading.value = false
+}
+
 async function load() {
-  loading.value = true; error.value = ''
-  try {
-    const [health, data, session] = await Promise.all([api('/health'), api('/questions'), api('/session')])
-    configured.value = health.supabase_configured
-    questions.value = data.questions; categories.value = data.categories; sources.value = data.sources
-    source.value = data.source; warning.value = data.warning
-    setSession(session.user)
-  } catch { error.value = '题库加载失败，请确认 Python 后端正在运行，然后重试。' }
-  finally { loading.value = false }
+  const request = ++bankRequest
+  const sessionEpoch = accountEpoch.value
+  loading.value = !questions.value.length
+  error.value = ''
+
+  const health = api('/health').then(data => { configured.value = data.supabase_configured })
+  const session = api('/session').then(data => {
+    if (accountEpoch.value !== sessionEpoch) return
+    if (data.user) setSession(data.user)
+  })
+  const local = api('/questions/local').then(data => {
+    if (request === bankRequest && !questions.value.length) {
+      applyBank(data)
+      loadProgress()
+    }
+  })
+  const cloud = api('/questions').then(data => {
+    if (request !== bankRequest) return
+    const firstBank = !questions.value.length
+    if (firstBank || data.source === 'supabase') applyBank(data)
+    else warning.value = data.warning || ''
+    if (firstBank) loadProgress()
+  })
+  const [, result] = await Promise.allSettled([local, cloud, health, session])
+  if (request !== bankRequest) return
+  if (!questions.value.length) {
+    error.value = '题库加载失败，请确认 Python 后端正在运行，然后重试。'
+  } else if (result.status === 'rejected') {
+    warning.value = '云端题库暂时无法同步，正在使用已有题库。'
+  }
+  loading.value = false
 }
 async function refreshQuestions() {
+  const request = ++bankRequest
   try {
     const data = await api('/questions')
-    questions.value = data.questions; categories.value = data.categories; sources.value = data.sources
-    source.value = data.source; warning.value = data.warning
-  } catch { warning.value = '入库已完成，但题库刷新失败，请稍后重新打开页面。' }
+    if (request !== bankRequest) return
+    if (data.source === 'supabase' || !questions.value.length) applyBank(data)
+    else warning.value = data.warning || '云端题库暂时无法同步。'
+  } catch {
+    if (request === bankRequest) warning.value = '入库已完成，但题库刷新失败，请稍后重新打开页面。'
+  }
 }
 function beforeUnload(event) { if (hasUnsaved.value) { event.preventDefault(); event.returnValue = '' } }
 function expired() { setSession(null) }

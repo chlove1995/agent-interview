@@ -4,6 +4,20 @@ import { createServer } from 'vite'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 
+test('question directory shows global numbers and titles', async () => {
+  const server = await createServer({ server: { middlewareMode: true } })
+  try {
+    const { default: Directory } = await server.ssrLoadModule('/src/components/QuestionDirectory.vue')
+    const html = await renderToString(createSSRApp(Directory, {
+      questions: [{ id: 'a', q: 'First title' }, { id: 'b', q: 'Second title' }], currentId: 'b',
+    }))
+    assert.ok(html.includes('第 1 题'))
+    assert.ok(html.includes('第 2 题'))
+    assert.ok(html.includes('Second title'))
+    assert.ok(html.includes('上次阅读'))
+  } finally { await server.close() }
+})
+
 test('mobile study renders exactly one question and four navigation destinations', async () => {
   const server = await createServer({ server: { middlewareMode: true } })
   try {
@@ -17,7 +31,7 @@ test('mobile study renders exactly one question and four navigation destinations
     assert.ok(!html.includes('SECOND_QUESTION'))
     assert.equal((html.match(/<article/g) || []).length, 1)
     assert.ok(!html.includes('退出登录'))
-    for (const label of ['刷题', '备考', '入库', '我的', '上一题', '下一题']) assert.ok(html.includes(label))
+    for (const label of ['Agent面试题', '备考', '入库', '我的', '上一题', '下一题']) assert.ok(html.includes(label))
     assert.ok(/disabled[^>]*>上一题/.test(html))
     // Mobile redesign: one progress track, a fixed action bar, and a two-tab question card.
     assert.equal((html.match(/m-progress-track/g) || []).length, 1)

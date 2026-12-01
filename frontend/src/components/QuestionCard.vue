@@ -83,7 +83,7 @@ watch(() => props.panel, value => {
         <section class="private-note">
           <b>我的私人备注</b><small>仅本人账号可见 · 最多 10,000 字 · 点击保存后同步</small>
           <template v-if="user">
-            <button v-if="!draft?.loaded" class="btn" :disabled="busy" @click="loadNote">{{ busy ? '读取中…' : '查看 / 编辑我的备注' }}</button>
+            <button v-if="!draft?.loaded" class="btn" :disabled="busy" @click="loadNote">{{ busy ? '读取中…' : '查看 / 编辑理解' }}</button>
             <template v-else>
               <label class="sr-only" :for="`note-${q.id}`">本题私人备注</label>
               <textarea :id="`note-${q.id}`" :value="draft.value" maxlength="10000" @input="update({ value: $event.target.value, dirty: true, message: '尚未保存' })"></textarea>
@@ -118,7 +118,7 @@ watch(() => props.panel, value => {
           </button>
           <button class="mq-tab" :class="{ on: panel === 'note' }" role="tab" :aria-selected="panel === 'note'" @click="emit('panel', panel === 'note' ? null : 'note')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
-            <span>我的备注</span>
+            <span>理解</span>
             <i v-if="hasNote" class="mq-dot" aria-label="已有备注"></i>
             <svg class="mq-chev" :class="{ rot: panel === 'note' }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
           </button>

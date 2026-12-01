@@ -22,3 +22,19 @@ export async function confirmNoteDeletion() {
     return false
   }
 }
+
+export async function confirmFeedbackRegeneration() {
+  try {
+    await showConfirmDialog({
+      title: '重新生成点评？',
+      message: '这会再次消耗模型 Token。生成成功后会替换当前点评。',
+      confirmButtonText: '确认重新生成',
+      cancelButtonText: '取消',
+      className: 'app-confirm-dialog',
+      closeOnClickOverlay: false,
+    })
+    return true
+  } catch {
+    return false
+  }
+}

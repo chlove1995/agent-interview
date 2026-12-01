@@ -31,9 +31,10 @@ test('modern question escapes text and preserves note and favorite boundaries', 
       number: 2, total: 10, mastered: 3, panel: 'answer', favorite: true,
       user: null, draft: { value: 'PRIVATE_UNAUTHORIZED_CONTENT' },
     }))
-    assert.ok(html.includes('第 2 题'))
-    assert.ok(html.includes('2 / 10'))
-    assert.ok(html.includes('&lt;script&gt;'))
+    assert.ok(html.includes('第 2 / 10 题'))
+    assert.ok(html.includes('已掌握 3 题'))
+    assert.ok(html.includes('&lt;') && html.includes('&gt;'))
+    assert.ok(!/<script\b/i.test(html))
     assert.ok(!html.includes('<img onerror'))
     assert.ok(!html.includes('javascript:bad'))
     assert.ok(!html.includes('PRIVATE_UNAUTHORIZED_CONTENT'))

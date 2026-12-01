@@ -1,6 +1,7 @@
 <script setup>
-import { confirmNoteDeletion } from '../../confirm.js'
-import { computed, ref, watch } from 'vue'
+import TermText from './TermText.vue'
+import { confirmFeedbackRegeneration, confirmNoteDeletion } from '../../confirm.js'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../../api.js'
 import { plainText } from '../../bank.js'
 import AppIcon from './AppIcon.vue'
@@ -18,12 +19,13 @@ const props = defineProps({
   compact: { type: Boolean, default: false },
   panel: { type: String, default: null },
 })
-const emit = defineEmits(['toggle', 'panel', 'mark', 'draft', 'expired', 'favorite'])
+const emit = defineEmits(['toggle', 'panel', 'mark', 'draft', 'expired', 'favorite', 'term', 'login'])
 const busy = ref(false)
 const q = computed(() => props.question)
-const hasNote = computed(() => !!(props.draft?.value || '').trim())
+const hasNote = computed(() => !!props.user && props.draft?.hasSavedNote === true)
 const referenceLinks = computed(() => (Array.isArray(q.value.answer_sources) ? q.value.answer_sources : []).filter(link => typeof link === 'string' && /^https:\/\//i.test(link)))
 const text = computed(() => q.value.reference_answer || plainText(q.value.a))
+const answerParagraphs = computed(() => String(text.value ?? '').split(/\r?\n/).filter(line => line.trim()))
 const answerKind = computed(() => q.value.answer_review === 'ai_generated_user_confirmed' ? 'AI 生成参考（已确认入库）' : q.value.reference_answer ? '参考答案' : q.value.a ? '答题骨架' : '暂无答案')
 const copyStatus = ref('')
 async function copyAnswer() {
@@ -38,7 +40,8 @@ async function loadNote() {
   update({ message: '正在读取…' })
   try {
     const data = await api(`/questions/${q.value.id}/note`)
-    update({ value: data.content, loaded: true, dirty: false, message: data.updated_at ? '已读取你的备注' : '还没有备注，写下你的理解吧' })
+    if (!feedbackCardMounted) return
+    update({ value: data.content, hasSavedNote: !!data.content.trim(), loaded: true, dirty: false, message: data.updated_at ? '已读取你的备注' : '还没有备注，写下你的理解吧' })
   } catch (error) { update({ message: error.message }) }
   finally { busy.value = false }
 }
@@ -51,10 +54,117 @@ async function saveNote(remove = false) {
   try {
     await api(`/questions/${q.value.id}/note`, { method: remove ? 'DELETE' : 'PUT', ...(remove ? {} : { body: JSON.stringify({ content: value }) }) })
     const dirty = !remove && props.draft.value !== value
-    update({ ...(remove ? { value: '' } : {}), dirty, message: dirty ? '已保存之前版本，当前修改尚未保存' : remove ? '已删除' : '已保存，仅你可见' })
+    update({ ...(remove ? { value: '' } : {}), hasSavedNote: !remove && !!value.trim(), dirty, message: dirty ? '已保存之前版本，当前修改尚未保存' : remove ? '已删除' : '已保存，仅你可见' })
   } catch (error) { update({ message: error.message + '；未保存的内容仍保留，请重试。' }) }
   finally { busy.value = false }
 }
+const feedback = ref(null)
+const feedbackBusy = ref(false)
+const feedbackError = ref('')
+const feedbackPreview = ref('')
+const feedbackStreaming = ref(false)
+const feedbackText = computed(() => feedbackStreaming.value ? feedbackPreview.value : feedback.value?.content || '')
+const scoreLine = /^评分[：:]\s*(100|[1-9]?[0-9])\s*\/\s*100$/
+const feedbackScore = computed(() => {
+  if (feedbackStreaming.value && !feedbackText.value.includes('\n')) return null
+  const match = feedbackText.value.split(/\r?\n/, 1)[0].trim().match(scoreLine)
+  return match ? Number(match[1]) : null
+})
+const feedbackLines = computed(() => {
+  if (feedbackStreaming.value && !feedbackText.value.includes('\n')) return []
+  const lines = feedbackText.value.split(/\r?\n/)
+  if (feedbackScore.value !== null) lines.shift()
+  return lines.map(line => line.trim()).filter(Boolean).flatMap(line => {
+    const heading = line.replace(/^#{1,6}\s*/, '').replace(/^(?:[一二三]|[1-3])[、.．)）]\s*/, '')
+    const section = heading.match(/^(?:\*\*)?(已覆盖(?:的)?(?:要点|重点)|遗漏或不准确(?:的)?重点|面试官(?:通常会考查|通常考查|常考|关注)(?:的)?知识点(?:[和与及]改进建议)?|面试考点(?:[和与及]改进建议)?|改进建议)(?:\*\*)?(?:\s*[：:]\s*(?:\*\*)?\s*(.*))?$/)
+    if (section) {
+      const [, title, body] = section
+      const headingLine = { title, issue: title.startsWith('遗漏') }
+      return body ? [headingLine, { text: body }] : [headingLine]
+    }
+    const match = line.match(/^([-•]\s*|\d+[.、]\s*)?(遗漏|不准确|建议|考点|重点)[：:]\s*(.*)$/)
+    if (match) return [{ label: match[2], text: match[3], issue: /^(遗漏|不准确)$/.test(match[2]) }]
+    return [{ text: line }]
+  })
+})
+async function readFeedback(response) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = '', result
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += value
+      const lines = buffer.split('\n')
+      buffer = lines.pop()
+      for (const line of lines) {
+        if (!line) continue
+        const event = JSON.parse(line)
+        if (event.type === 'delta') feedbackPreview.value += event.value
+        if (event.type === 'error') throw new Error(event.value)
+        if (event.type === 'done') result = event.value
+      }
+    }
+    if (!result) throw new Error('点评连接已中断，请重试。')
+    return result
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+async function requestFeedback(generate = false) {
+  if (!props.user || feedbackBusy.value) return
+  feedbackBusy.value = true
+  feedbackError.value = ''
+  try {
+    const path = `/questions/${q.value.id}/feedback`
+    if (generate) {
+      feedbackStreaming.value = true
+      feedbackPreview.value = ''
+      feedback.value = await api(path + '?stream=true', { method: 'POST' }, readFeedback)
+    } else {
+      feedback.value = await api(path)
+    }
+  } catch (error) {
+    feedbackError.value = error.message
+  } finally {
+    feedbackBusy.value = false
+    feedbackStreaming.value = false
+    feedbackPreview.value = ''
+  }
+}
+const confirmingFeedback = ref(false)
+let feedbackCardMounted = true
+onBeforeUnmount(() => { feedbackCardMounted = false })
+
+async function generateFeedback() {
+  if (!props.user || feedbackBusy.value || confirmingFeedback.value || props.draft?.dirty) return
+  if (!feedback.value) {
+    await requestFeedback()
+    return
+  }
+  if (feedback.value.content) {
+    confirmingFeedback.value = true
+    try {
+      if (!await confirmFeedbackRegeneration()) return
+    } finally {
+      confirmingFeedback.value = false
+    }
+  }
+  if (feedbackCardMounted && props.panel === 'feedback' && !props.draft?.dirty) {
+    await requestFeedback(true)
+  }
+}
+watch(() => props.panel, value => {
+  if (value === 'feedback') requestFeedback()
+})
+
+onMounted(() => {
+  if (!props.user) return
+  loadNote()
+  requestFeedback()
+})
+
 // Mobile: opening the note tab loads the note immediately, no second tap.
 watch(() => props.panel, value => {
   if (value === 'note' && props.user && !props.draft?.loaded) loadNote()
@@ -63,27 +173,70 @@ watch(() => props.panel, value => {
 
 <template>
   <article class="study-question" :class="{ mastered: done }" aria-label="当前面试题">
-    <div class="question-meta"><span class="question-number">第 {{ number }} 题</span><span>{{ number }} / {{ total }} · 已掌握 {{ mastered }}</span></div>
-    <div class="question-heading"><h2>{{ q.q }}</h2><button class="icon-button favorite-button" :class="{ selected: favorite }" :aria-pressed="favorite" :aria-label="favorite ? '取消收藏' : '收藏题目'" @click="emit('favorite')"><AppIcon name="star" :size="25" /></button></div>
-    <div class="answer-switch" role="tablist" aria-label="答案与备注">
+    <div class="question-meta">
+      <span class="question-number">第 {{ number }} / {{ total }} 题</span>
+      <span class="question-mastered-count">已掌握 {{ mastered }} 题</span>
+      <button class="icon-button favorite-button" :class="{ selected: favorite }" :aria-pressed="favorite" :aria-label="favorite ? '取消收藏' : '收藏题目'" @click="emit('favorite')"><AppIcon name="star" :size="25" /></button>
+    </div>
+    <div class="question-heading"><h2><TermText :text="q.q" @term="emit('term', $event)" /></h2></div>
+    <div class="answer-switch" role="tablist" aria-label="答案、理解与点评">
       <button id="answer-tab" role="tab" :aria-selected="panel === 'answer'" aria-controls="answer-panel" :class="{ active: panel === 'answer' }" @click="emit('panel', panel === 'answer' ? null : 'answer')"><AppIcon name="bulb" :size="21" />答案</button>
-      <button id="note-tab" role="tab" :aria-selected="panel === 'note'" aria-controls="note-panel" :class="{ active: panel === 'note' }" @click="emit('panel', panel === 'note' ? null : 'note')"><AppIcon name="edit" :size="20" />我的备注<i v-if="hasNote" class="note-dot"></i></button>
+      <button id="note-tab" role="tab" :aria-selected="panel === 'note'" aria-controls="note-panel" :class="{ active: panel === 'note' }" @click="emit('panel', panel === 'note' ? null : 'note')"><AppIcon name="note" :size="20" />理解<span v-if="hasNote" class="tab-completion"><AppIcon name="check" :size="12" /><span class="sr-only">已保存</span></span></button>
+      <button id="feedback-tab" role="tab" :aria-selected="panel === 'feedback'" aria-controls="feedback-panel" :class="{ active: panel === 'feedback' }" @click="emit('panel', panel === 'feedback' ? null : 'feedback')"><AppIcon name="spark" :size="19" />点评<span v-if="user && feedback?.content" class="tab-completion"><AppIcon name="check" :size="12" /><span class="sr-only">已生成</span></span></button>
     </div>
     <section v-show="panel === 'answer'" id="answer-panel" class="answer-surface" role="tabpanel" aria-labelledby="answer-tab">
       <h3><AppIcon name="file" :size="20" />{{ answerKind }}</h3>
-      <p class="answer-prose">{{ text || '暂无参考答案，先尝试按概念、机制、落地与边界组织回答。' }}</p>
-      <pre v-if="q.pre">{{ q.pre }}</pre>
-      <details v-if="q.f || referenceLinks.length || q.file" class="answer-details"><summary>追问与参考资料</summary><p v-if="q.f">{{ q.f }}</p><p v-if="q.file" class="source-file">{{ q.file }}</p><a v-for="(link, i) in referenceLinks" :key="link" :href="link" target="_blank" rel="noopener noreferrer">参考资料 {{ i + 1 }} ↗</a></details>
+      <p v-for="(paragraph, index) in answerParagraphs" :key="index" class="answer-prose"><TermText :text="paragraph" @term="emit('term', $event)" /></p>
+      <pre v-if="q.pre"><TermText :text="q.pre" @term="emit('term', $event)" /></pre>
+      <details v-if="q.f || referenceLinks.length || q.file" class="answer-details"><summary>追问与参考资料</summary><p v-if="q.f"><TermText :text="q.f" @term="emit('term', $event)" /></p><p v-if="q.file" class="source-file">{{ q.file }}</p><a v-for="(link, i) in referenceLinks" :key="link" :href="link" target="_blank" rel="noopener noreferrer">参考资料 {{ i + 1 }} ↗</a></details>
       <div class="answer-footer"><span role="status">{{ copyStatus }}</span><button class="icon-button" aria-label="复制答案" @click="copyAnswer"><AppIcon name="copy" :size="18" /></button></div>
     </section>
     <section v-show="panel === 'note'" id="note-panel" class="answer-surface note-surface" role="tabpanel" aria-labelledby="note-tab">
-      <h3><AppIcon name="edit" :size="20" />我的理解 <small>仅本人可见</small></h3>
       <template v-if="user">
         <label class="sr-only" :for="`modern-note-${q.id}`">本题私人备注</label>
         <textarea :id="`modern-note-${q.id}`" :value="draft?.value || ''" maxlength="10000" placeholder="记下你的理解、易错点和项目经验…" :disabled="!draft?.loaded" @input="update({ value: $event.target.value, dirty: true, message: '尚未保存' })"></textarea>
-        <div class="note-actions"><small role="status">{{ draft?.message || (busy ? '正在读取…' : '仅本人可见') }}</small><button v-if="!draft?.loaded && !busy" class="soft-button" @click="loadNote">重新读取</button><button class="icon-button" :disabled="busy || !draft?.loaded" aria-label="删除备注" @click="saveNote(true)"><AppIcon name="trash" :size="19" /></button><button class="primary-button save-note" :disabled="busy || !draft?.loaded" @click="saveNote()"><AppIcon name="check" :size="17" />保存</button></div>
+        <div class="note-actions">
+          <small role="status">{{ draft?.message || (busy ? '正在读取…' : '仅本人可见') }}</small>
+          <button v-if="draft?.loaded" type="button" class="delete-note" :disabled="busy" @click="saveNote(true)">
+            <AppIcon name="trash" :size="17" />删除备注
+          </button>
+          <button v-if="draft?.loaded" type="button" class="primary-button save-note" :disabled="busy" @click="saveNote()">
+            <AppIcon name="check" :size="17" />保存
+          </button>
+          <button v-else-if="!busy" type="button" class="soft-button save-note" @click="loadNote">重新读取</button>
+        </div>
       </template>
-      <p v-else class="note-login">请前往「我的」登录后，记录仅自己可见的复习笔记。</p>
+      <div v-else class="note-login">
+        <p>登录后可保存只有你能看到的复习笔记。</p>
+        <button type="button" class="soft-button" @click="emit('login')">去登录<AppIcon name="right" :size="15" /></button>
+      </div>
+    </section>
+    <section v-show="panel === 'feedback'" id="feedback-panel" class="answer-surface feedback-surface" role="tabpanel" aria-labelledby="feedback-tab">
+      <div v-if="!user" class="note-login">
+        <p>登录后可以生成和查看本题的私人点评。</p>
+        <button type="button" class="soft-button" @click="emit('login')">去登录<AppIcon name="right" :size="15" /></button>
+      </div>
+      <template v-else>
+        <div class="feedback-heading">
+          <h3><AppIcon name="spark" :size="19" />AI 面试点评</h3>
+          <span v-if="feedbackScore !== null" class="feedback-score" :class="{ 'feedback-score-low': feedbackScore < 60 }">
+            <strong>{{ feedbackScore }}</strong><span>/ 100 · {{ feedbackScore >= 60 ? '及格' : '未及格' }}</span>
+          </span>
+        </div>
+        <p class="feedback-help">将已保存的理解与参考答案发送给 AI，分析遗漏重点和常见面试考点。结果仅本人可见。</p>
+        <p v-if="draft?.dirty || feedback?.stale" class="feedback-help">{{ draft?.dirty ? '请先保存修改后的理解。' : '理解已更新，当前显示的是上一次点评。' }}</p>
+        <p v-if="feedbackStreaming && !feedbackLines.length && feedbackScore === null" class="feedback-help" role="status">正在分析本题，稍后会逐段显示点评…</p>
+        <div v-if="feedbackLines.length" class="feedback-content" :class="{ 'feedback-live': feedbackStreaming }">
+          <component v-for="(line, index) in feedbackLines" :key="index" :is="line.title ? 'h4' : 'p'"
+            :class="{ 'feedback-section-title': line.title, 'feedback-issue': line.issue }">
+            <template v-if="line.title">{{ line.title }}</template>
+            <template v-else><strong v-if="line.label">{{ line.label }}：</strong>{{ line.text }}</template>
+            <span v-if="feedbackStreaming && index === feedbackLines.length - 1" class="feedback-cursor" aria-hidden="true"></span>
+          </component>
+        </div>
+        <p v-if="feedbackError" class="feedback-error" role="alert">{{ feedbackError }}</p>
+        <button type="button" class="primary-button" :disabled="feedbackBusy || confirmingFeedback || draft?.dirty" @click="generateFeedback">{{ feedbackStreaming ? '生成中…' : feedbackBusy ? '读取中…' : !feedback ? '重新读取点评' : feedback.content ? '重新生成点评' : '生成点评' }}</button>
+      </template>
     </section>
     <p v-if="!panel" class="answer-collapsed">先口述一遍，再展开答案对照</p>
   </article>

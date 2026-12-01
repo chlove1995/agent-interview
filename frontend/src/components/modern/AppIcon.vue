@@ -1,17 +1,17 @@
 <script setup>
 import {
   House, BookOpen, Plus, Folder, UserRound, Search, SlidersHorizontal,
-  LayoutGrid, Flame, FileText, Layers, Star, Lightbulb, PencilLine,
-  ChevronLeft, ChevronRight, Check, X, Copy, Trash2, Moon, Sparkles,
+  LayoutGrid, Flame, FileText, Layers, Star, Lightbulb, PencilLine, NotebookText,
+  ChevronLeft, ChevronRight, Check, X, Copy, Trash2, Moon, Sparkles, History,
 } from '@lucide/vue'
 
 defineProps({ name: String, size: { type: [Number, String], default: 24 } })
 const icons = {
   home: House, book: BookOpen, plus: Plus, folder: Folder, user: UserRound,
   search: Search, filter: SlidersHorizontal, grid: LayoutGrid, flame: Flame,
-  file: FileText, layers: Layers, star: Star, bulb: Lightbulb, edit: PencilLine,
+  file: FileText, layers: Layers, star: Star, bulb: Lightbulb, edit: PencilLine, note: NotebookText,
   left: ChevronLeft, right: ChevronRight, check: Check, close: X,
-  copy: Copy, trash: Trash2, moon: Moon, spark: Sparkles,
+  copy: Copy, trash: Trash2, moon: Moon, spark: Sparkles, history: History,
 }
 </script>
 

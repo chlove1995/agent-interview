@@ -224,3 +224,7 @@ html[data-theme="dark"] .m-act.primary{color:#10131a}
   .mobile-app article.q{box-shadow:none;border:0;border-bottom:1px solid #ddd;break-inside:avoid}
   .mobile-app .mq-panel{display:block!important}
 }
+.question-jump{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:end;border-bottom:1px solid var(--rule);padding-bottom:16px;margin-bottom:4px}
+.question-jump label{display:grid;gap:6px;min-width:0;font-size:12px;color:var(--ink3)}
+.question-jump input{width:100%;min-width:0;min-height:44px;padding:8px;border:1px solid var(--rule);border-radius:8px;background:var(--paper);color:var(--ink);font-size:16px}
+.question-jump small{grid-column:1/-1;color:var(--red);font-size:12px}
