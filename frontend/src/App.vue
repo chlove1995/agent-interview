@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import AuthPanel from './components/AuthPanel.vue'
 import QuestionCard from './components/QuestionCard.vue'
+import QuestionImport from './components/QuestionImport.vue'
 import MobileStudy from './components/MobileStudy.vue'
 import './mobile-study.css'
 import { api } from './api.js'
@@ -83,6 +84,13 @@ async function load() {
   } catch { error.value = '题库加载失败，请确认 Python 后端正在运行，然后重试。' }
   finally { loading.value = false }
 }
+async function refreshQuestions() {
+  try {
+    const data = await api('/questions')
+    questions.value = data.questions; categories.value = data.categories; sources.value = data.sources
+    source.value = data.source; warning.value = data.warning
+  } catch { warning.value = '入库已完成，但题库刷新失败，请稍后重新打开页面。' }
+}
 function beforeUnload(event) { if (hasUnsaved.value) { event.preventDefault(); event.returnValue = '' } }
 function expired() { setSession(null) }
 onMounted(() => { load(); window.addEventListener('beforeunload', beforeUnload); window.addEventListener('session-expired', expired) })
@@ -90,7 +98,7 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); wi
 </script>
 
 <template>
-  <MobileStudy v-if="isMobile" :questions="filtered" :categories="categories" :sources="sources" :filters="filters" :done="done" :drafts="drafts" :user="user" :epoch="accountEpoch" :loading="loading" :error="error" :warning="warning" :theme="theme" @session="setSession" @draft="updateDraft" @mark="toggleDone" @theme="theme = $event" @download="download" @retry="load" />
+  <MobileStudy v-if="isMobile" :questions="filtered" :categories="categories" :sources="sources" :filters="filters" :done="done" :drafts="drafts" :user="user" :epoch="accountEpoch" :loading="loading" :error="error" :warning="warning" :theme="theme" @session="setSession" @draft="updateDraft" @mark="toggleDone" @theme="theme = $event" @download="download" @retry="load" @imported="refreshQuestions" />
   <template v-else>
   <header class="masthead">
     <div class="mast-in">
@@ -106,7 +114,7 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); wi
   </header>
   <div class="shell">
     <aside class="sidebar" :class="{ 'mobile-filters-open': mobileFiltersOpen }">
-      <p class="side-title">视图</p><nav class="views" aria-label="视图"><button v-for="[key, label] in [['bank', '题库'], ['guide', '备考笔记'], ['sources', '资料出处']]" :key="key" class="view" :class="{ on: view === key }" @click="view = key">{{ label }}</button></nav>
+      <p class="side-title">视图</p><nav class="views" aria-label="视图"><button v-for="[key, label] in [['bank', '题库'], ['guide', '备考笔记'], ['sources', '问答入库']]" :key="key" class="view" :class="{ on: view === key }" @click="view = key">{{ label }}</button></nav>
       <button class="btn mobile-filter-toggle" :aria-expanded="mobileFiltersOpen" aria-controls="category-filters" @click="mobileFiltersOpen = !mobileFiltersOpen"><span>{{ currentCategory?.n.replace(/^\d+\s*/, '') || '全部题目' }}<small v-if="filters.tags.length || filters.src !== 'all'"> · 已筛选</small></span><span>{{ mobileFiltersOpen ? '收起 ↑' : '分类与筛选 ↓' }}</span></button>
       <div id="category-filters" class="category-filters">
       <p class="side-title">主题分类</p><div class="catlist">
@@ -138,7 +146,7 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); wi
         </template>
         <!-- guide is a bundled static document, never database or user HTML. -->
         <section v-else-if="view === 'guide'" class="prose" v-html="guide"></section>
-        <section v-else class="prose"><h2>资料出处</h2><p>题目来自公开面经和题库，出题公司仅作为来源参考。原有答题骨架未经逐题核验，公共参考答案请结合官方文档使用。</p><div class="reslist"><a v-for="[label, link] in sources" :key="link" :href="/^https?:\/\//i.test(link) ? link : undefined" target="_blank" rel="noopener noreferrer">{{ label }} ↗</a></div><p>本地 881 篇面经合并整理，原始题目出处保留在各题信息中。</p></section>
+        <QuestionImport v-else :key="user?.id || 'guest'" :user="user" :categories="categories" @imported="refreshQuestions" />
       </template>
     </main>
   </div>

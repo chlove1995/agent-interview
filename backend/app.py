@@ -21,6 +21,7 @@ from fastapi import FastAPI, HTTPException, Path as PathParam, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
+from backend.question_import import router as import_router
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'backend' / 'data'
@@ -284,6 +285,8 @@ def create_app(settings=None, transport=None):
         with database() as db:
             db.execute('DELETE FROM notes WHERE user_id=? AND question_id=?', (session.user['id'], question_id))
         return Response(status_code=204)
+
+    app.include_router(import_router(database, current_session, settings, categories, transport))
 
     dist = ROOT / 'frontend' / 'dist'
     if (dist / 'assets').exists():
