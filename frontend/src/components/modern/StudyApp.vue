@@ -121,7 +121,7 @@ function resetSearch() {
       <div class="hero-inner">
         <div class="hero-copy"><div class="hero-eyebrow"><AppIcon name="spark" :size="16" /> YOUR NEXT CHAPTER</div><h1>{{ pageTitle }}</h1><p>{{ tab === 'study' ? 'AI 智能体 · 面试刷题 · 系统学习' : subtitle }}</p></div>
         <RobotMascot v-if="tab === 'study'" />
-        <button class="hero-profile" aria-label="前往我的账号" @click="switchTab('profile')"><AppIcon name="user" :size="21" /><span>{{ user?.username || '登录' }}</span></button>
+        <!-- <button class="hero-profile" aria-label="前往我的账号" @click="switchTab('profile')"><AppIcon name="user" :size="21" /><span>{{ user?.username || '登录' }}</span></button> -->
       </div>
     </header>
 
