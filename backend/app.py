@@ -1,4 +1,4 @@
-"""Username accounts and private notes in SQLite; public questions in Supabase."""
+"""Username accounts and private records in PostgreSQL or local SQLite; public questions in Supabase."""
 import sqlite3
 import hashlib
 import hmac
@@ -12,6 +12,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 
@@ -38,6 +39,8 @@ class Settings:
     cookie_secure: bool = False
     database_path: str = str(ROOT / 'backend' / 'storage' / 'accounts.sqlite3')
 
+    database_url: str = field(default='', repr=False)
+
     @property
     def configured(self):
         return bool(re.fullmatch(r'https://[a-z0-9-]+\.supabase\.co', self.supabase_url) and self.publishable_key)
@@ -45,9 +48,12 @@ class Settings:
     @classmethod
     def from_env(cls):
         load_dotenv(ROOT / '.env')
+        database_url = os.getenv('ACCOUNT_DATABASE_URL', '').strip()
+        if os.getenv('RENDER', '').lower() == 'true' and not database_url:
+            raise RuntimeError('Set ACCOUNT_DATABASE_URL before deploying on Render')
         return cls(os.getenv('SUPABASE_URL', '').rstrip('/'), os.getenv('SUPABASE_PUBLISHABLE_KEY', ''),
                    os.getenv('COOKIE_SECURE', 'false').lower() == 'true',
-                   os.getenv('DATABASE_PATH', str(ROOT / 'backend' / 'storage' / 'accounts.sqlite3')))
+                   os.getenv('DATABASE_PATH', str(ROOT / 'backend' / 'storage' / 'accounts.sqlite3')), database_url)
 
 
 class Credentials(BaseModel):
@@ -71,14 +77,35 @@ def read_data(name):
     return json.loads((DATA / f'{name}.json').read_text(encoding='utf-8'))
 
 
+def utc_iso(value):
+    timestamp = datetime.fromisoformat(value) if isinstance(value, str) else value
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    return timestamp.astimezone(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+
 def create_app(settings=None, transport=None):
     settings = settings or Settings.from_env()
     sessions: dict[str, Session] = {}
     db_path = Path(settings.database_path)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+    if not settings.database_url:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
 
     @contextmanager
     def database():
+        if settings.database_url:
+            import psycopg
+            from psycopg.rows import dict_row
+
+            class PostgresQueries:
+                def execute(self, statement, parameters=()):
+                    return connection.execute(statement.replace('?', '%s'), parameters)
+
+            with psycopg.connect(settings.database_url, row_factory=dict_row,
+                                 connect_timeout=8, sslmode='require',
+                                 options='-c search_path=app_private -c timezone=UTC') as connection:
+                yield PostgresQueries()
+            return
         connection = sqlite3.connect(db_path, timeout=15)
         connection.row_factory = sqlite3.Row
         connection.execute('PRAGMA foreign_keys=ON')
@@ -88,37 +115,41 @@ def create_app(settings=None, transport=None):
         finally:
             connection.close()
 
-    with database() as db:
-        db.executescript("""
-        CREATE TABLE IF NOT EXISTS users (
-          id TEXT PRIMARY KEY, username TEXT NOT NULL, username_key TEXT NOT NULL UNIQUE,
-          password_hash TEXT NOT NULL, salt TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
-          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE TABLE IF NOT EXISTS notes (
-          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          question_id TEXT NOT NULL, content TEXT NOT NULL CHECK(length(content)<=10000),
-          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          PRIMARY KEY(user_id,question_id)
-        );
-        CREATE TABLE IF NOT EXISTS question_feedback (
-          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          question_id TEXT NOT NULL,
-          content TEXT NOT NULL,
-          note_hash TEXT NOT NULL,
-          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          PRIMARY KEY(user_id, question_id)
-        );
-        CREATE TABLE IF NOT EXISTS answer_history (
-          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          answered_at TEXT NOT NULL,
-          question_id TEXT NOT NULL,
-          PRIMARY KEY(user_id, answered_at, question_id)
-        );
-        INSERT OR IGNORE INTO answer_history(user_id, answered_at, question_id)
-        SELECT user_id, updated_at, question_id FROM notes WHERE trim(content) <> '';
-        """)
-
+    if settings.database_url:
+        with database() as db:
+            for table in ('users', 'notes', 'question_feedback', 'answer_history', 'question_import_drafts'):
+                db.execute(f'SELECT 1 FROM app_private.{table} LIMIT 0')
+    else:
+        with database() as db:
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS users (
+              id TEXT PRIMARY KEY, username TEXT NOT NULL, username_key TEXT NOT NULL UNIQUE,
+              password_hash TEXT NOT NULL, salt TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS notes (
+              user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              question_id TEXT NOT NULL, content TEXT NOT NULL CHECK(length(content)<=10000),
+              updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY(user_id,question_id)
+            );
+            CREATE TABLE IF NOT EXISTS question_feedback (
+              user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              question_id TEXT NOT NULL,
+              content TEXT NOT NULL,
+              note_hash TEXT NOT NULL,
+              updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY(user_id, question_id)
+            );
+            CREATE TABLE IF NOT EXISTS answer_history (
+              user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              answered_at TEXT NOT NULL,
+              question_id TEXT NOT NULL,
+              PRIMARY KEY(user_id, answered_at, question_id)
+            );
+            INSERT OR IGNORE INTO answer_history(user_id, answered_at, question_id)
+            SELECT user_id, updated_at, question_id FROM notes WHERE trim(content) <> '';
+            """)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -262,12 +293,14 @@ def create_app(settings=None, transport=None):
         user = {'id': str(uuid.uuid4()), 'username': credentials.username}
         salt = secrets.token_bytes(16)
         digest = hashlib.scrypt(credentials.password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024).hex()
-        try:
-            with database() as db:
-                db.execute('INSERT INTO users(id,username,username_key,password_hash,salt) VALUES(?,?,?,?,?)',
-                           (user['id'], user['username'], username_key(user['username']), digest, salt.hex()))
-        except sqlite3.IntegrityError:
-            raise HTTPException(409, '用户名已被使用，请选择其他用户名') from None
+        with database() as db:
+            result = db.execute(
+                'INSERT INTO users(id,username,username_key,password_hash,salt) VALUES(?,?,?,?,?) '
+                'ON CONFLICT(username_key) DO NOTHING RETURNING id',
+                (user['id'], user['username'], username_key(user['username']), digest, salt.hex()),
+            ).fetchone()
+        if result is None:
+            raise HTTPException(409, '用户名已被使用，请选择其他用户名')
         return {'user': establish_session(request, response, user), 'message': '注册成功，已自动登录'}
 
     @app.post('/api/auth/login')
@@ -294,11 +327,12 @@ def create_app(settings=None, transport=None):
         uid = current_session(request).user['id']
         with database() as db:
             rows = db.execute("""
-                SELECT question_id, strftime('%Y-%m-%dT%H:%M:%fZ', answered_at) AS answered_at
+                SELECT question_id, answered_at
                 FROM answer_history WHERE user_id=?
                 ORDER BY answered_at DESC, question_id
             """, (uid,)).fetchall()
-        return {'entries': [dict(row) for row in rows]}
+        return {'entries': [{'question_id': row['question_id'],
+                             'answered_at': utc_iso(row['answered_at'])} for row in rows]}
 
     @app.get('/api/questions/{question_id}/note')
     def get_note(question_id: QuestionId, request: Request):
@@ -314,13 +348,13 @@ def create_app(settings=None, transport=None):
             uid = session.user['id']
             row = db.execute("""
                 INSERT INTO notes(user_id, question_id, content, updated_at)
-                VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT(user_id, question_id) DO UPDATE SET
                     content=excluded.content, updated_at=excluded.updated_at
                 RETURNING updated_at
-            """, (uid, question_id, note.content)).fetchone()
+            """, (uid, question_id, note.content, utc_iso(datetime.now(timezone.utc)))).fetchone()
             if note.content.strip():
-                db.execute('INSERT OR IGNORE INTO answer_history VALUES (?, ?, ?)',
+                db.execute('INSERT INTO answer_history VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
                            (uid, row['updated_at'], question_id))
         return {'saved': True}
 
@@ -411,14 +445,15 @@ def create_app(settings=None, transport=None):
                     raise HTTPException(401, '请先登录')
                 with database() as db:
                     row = db.execute("""
-                        INSERT INTO question_feedback(user_id, question_id, content, note_hash)
-                        SELECT user_id, question_id, ?, ? FROM notes
+                        INSERT INTO question_feedback(user_id, question_id, content, note_hash, updated_at)
+                        SELECT user_id, question_id, ?, ?, ? FROM notes
                         WHERE user_id=? AND question_id=? AND content=?
                         ON CONFLICT(user_id, question_id) DO UPDATE SET
                             content=excluded.content, note_hash=excluded.note_hash,
-                            updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                            updated_at=excluded.updated_at
                         RETURNING content, updated_at
-                    """, (content.strip(), note_hash(note['content']), uid, question_id, note['content'])).fetchone()
+                    """, (content.strip(), note_hash(note['content']), utc_iso(datetime.now(timezone.utc)),
+                          uid, question_id, note['content'])).fetchone()
                     if not row:
                         raise HTTPException(409, '理解已修改，请重新生成点评')
                 return {**dict(row), 'stale': False}
@@ -482,7 +517,7 @@ def create_app(settings=None, transport=None):
             if not streaming:
                 feedback_active.discard(uid)
 
-    app.include_router(import_router(database, current_session, settings, categories, transport))
+    app.include_router(import_router(database, current_session, settings, categories, transport, initialize_storage=not settings.database_url))
 
     dist = ROOT / 'frontend' / 'dist'
     if (dist / 'assets').exists():

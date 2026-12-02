@@ -67,13 +67,14 @@ async def limited_json(request):
         raise HTTPException(422, '请求格式错误') from None
 
 
-def router(database, current_session, settings, categories, transport=None):
+def router(database, current_session, settings, categories, transport=None, *, initialize_storage=True):
     routes = APIRouter(prefix='/api/import')
     allowed_categories = {category['k'] for category in categories}
-    with database() as db:
-        db.execute('''CREATE TABLE IF NOT EXISTS question_import_drafts (
-            id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
-            entries TEXT NOT NULL, result TEXT, created_at REAL NOT NULL)''')
+    if initialize_storage:
+        with database() as db:
+            db.execute('''CREATE TABLE IF NOT EXISTS question_import_drafts (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+                entries TEXT NOT NULL, result TEXT, created_at REAL NOT NULL)''')
     active = set()
     last_run = {}
 

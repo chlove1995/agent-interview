@@ -15,8 +15,8 @@ services:
     envVars:
       - key: COOKIE_SECURE
         value: "true"
-      - key: DATABASE_PATH
-        value: /var/data/accounts.sqlite3
+      - key: ACCOUNT_DATABASE_URL
+        sync: false
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_PUBLISHABLE_KEY

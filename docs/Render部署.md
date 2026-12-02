@@ -29,7 +29,7 @@
 | `SUPABASE_URL` | 项目 HTTPS URL |
 | `SUPABASE_PUBLISHABLE_KEY` | 可发布密钥 |
 | `COOKIE_SECURE` | `true` |
-| `DATABASE_PATH` | `/var/data/accounts.sqlite3`（需挂载持久磁盘） |
+| `ACCOUNT_DATABASE_URL` | Supabase 的 PostgreSQL 连接串，保存在 Render 环境变量中 |
 | `SUPABASE_SECRET_KEY` | 图片入库所需服务器密钥，仅后端 |
 | `IMPORT_ADMIN_USERNAMES` | 管理账号名，例如 `chenhao` |
 | `LLM_BASE_URL` | 当前模型兼容接口地址，含 `/v1` |
@@ -40,18 +40,11 @@
 
 ## 账号与备注的持久化
 
-当前账号、备注和识别草稿存于 SQLite，而非 Supabase。Render 免费服务的本地文件不能作为持久存储，重启或重新部署可能丢失。正式使用需在支持持久磁盘的实例上挂载 `/var/data`，并设置 DATABASE_PATH。仓库内 render.yaml 的 Starter + 1 GB 磁盘方案会产生费用，不会自动为你开通；确认费用后再用 Blueprint，或在现有服务手动配置。
+Render 上的账号、理解、点评、答题历史及导入草稿使用 Supabase PostgreSQL 的 `app_private` schema。本地开发未设置 `ACCOUNT_DATABASE_URL` 时使用 SQLite。线上缺少连接串或表无法访问时，应用会在启动时报错，避免注册数据写入临时磁盘。
 
-只试跑免费实例可以不设置 DATABASE_PATH，但注册数据不保证保留。若必须全免费且长期保留账号备注，需要另行迁移到持久的外部数据库；仅修构建配置不能解决文件系统丢失。
+1. 在 Supabase 的 SQL Editor 确认 `app_private` 中已有 `users`、`notes`、`question_feedback`、`answer_history` 和 `question_import_drafts` 五张表。该 schema 不需要加入 Data API 的 Exposed schemas。
+2. 点击 Supabase 顶部 **Connect**，选择 **Session pooler**，复制 PostgreSQL URI，用 Supabase 数据库密码替换占位值。连接串包含密码，直接填写到 Render，不提交到仓库。
+3. 在现有 Render 服务中打开 **Environment → Add variable**，键填 `ACCOUNT_DATABASE_URL`，值填上一步的连接串，选 **Save only**。
+4. 上传包含 PostgreSQL 支持的代码后，让 Render 构建并部署最新版本。查看 **Logs**，确认应用启动。空库切换时需要首次重新注册，之后可通过重启服务再登录一次来验证账号持久化。
 
-本机 SQLite 不会自动上传。要保留本机账号和备注，先停止本机写入并备份 `backend/storage/accounts.sqlite3`，再通过受控方式迁移到持久磁盘；不要将数据库提交到 GitHub。没有迁移就需在线上重新注册。已有 Supabase 公共题库不受影响。
-
-当前使用单进程内存会话，部署后需重新登录，不使用多 worker 或多实例。公开部署还应留意注册防滥用、模型调用费用及管理用户名预先注册。
-
-## 重新部署
-
-把本次修改提交并推送，再到 Render → Manual Deploy → Deploy latest commit。若仍失败，提供最新日志里第一条错误，避免只截最后的 exit status 1。
-
-部署完成后访问 `/api/health`，应返回 `status: ok`；再检查首页、注册登录、保存备注及入库配置。免费实例休眠后的冷启动较慢，是另一问题，不是本次缺文件错误。
-
-本机当前没有 Docker，无法宣称已完成 Linux 镜像构建。前端生产构建与后端测试可在本地验证，最终以 Render 最新构建日志为准。
+如已有独立的持久磁盘，可继续保留旧文件供备份。现有 Render 免费服务无需为此升级或添加 Render 磁盘。
