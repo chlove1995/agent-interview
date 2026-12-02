@@ -31,3 +31,5 @@ services:
         sync: false
       - key: LLM_API_KEY
         sync: false
+      - key: opcpay_api_key
+        sync: false

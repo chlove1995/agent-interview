@@ -1,0 +1,189 @@
+"""Server-side OPCPay operations and AI usage history."""
+import asyncio
+import json
+import subprocess
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+BRIDGE = Path(__file__).with_name('opcpay') / 'bridge.mjs'
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS billing_operations (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+        action TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
+        state TEXT NOT NULL, payload TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(user_id, kind, action))""",
+    """CREATE TABLE IF NOT EXISTS ai_usage (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+        kind TEXT NOT NULL, model TEXT NOT NULL, status TEXT NOT NULL,
+        input_tokens INTEGER, output_tokens INTEGER,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)""",
+)
+
+
+class PurchaseInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    action: uuid.UUID
+    sku_id: str = Field(min_length=1, max_length=100)
+
+
+class Billing:
+    def __init__(self, database, *, enabled=False):
+        self.database = database
+        self.enabled = enabled
+        with database() as db:
+            for statement in SCHEMA:
+                db.execute(statement)
+
+    async def call(self, operation, **input):
+        if not self.enabled:
+            raise HTTPException(503, '一人付尚未配置')
+        try:
+            process = await asyncio.to_thread(
+                subprocess.run, ['node', str(BRIDGE)],
+                input=json.dumps({'operation': operation, 'input': input}).encode(),
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=65, check=True,
+            )
+            response = json.loads(process.stdout)
+            if isinstance(response.get('data'), dict):
+                return response['data']
+            if response.get('status') == 404 and operation == 'consumption':
+                return {}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        raise HTTPException(503, '暂时无法核验一人付结果，请稍后使用原记录重试')
+
+    def reserve(self, uid, kind, action, target):
+        with self.database() as db:
+            db.execute(
+                'INSERT INTO billing_operations(id,user_id,action,kind,target,state) VALUES(?,?,?,?,?,?) '
+                'ON CONFLICT(user_id,kind,action) DO NOTHING',
+                (uuid.uuid4().hex, uid, action, kind, target, 'new'),
+            )
+            row = db.execute(
+                'SELECT * FROM billing_operations WHERE user_id=? AND kind=? AND action=?',
+                (uid, kind, action),
+            ).fetchone()
+        if row['target'] != target:
+            raise HTTPException(409, '此业务编号已关联其他内容')
+        return dict(row)
+
+    def update_operation(self, db, operation, state, payload=None):
+        db.execute('UPDATE billing_operations SET state=?, payload=? WHERE id=?',
+                   (state, json.dumps(payload, ensure_ascii=False) if payload is not None else None, operation['id']))
+
+    async def require_access(self, uid):
+        access = await self.call('access', userId=uid)
+        decision = access.get('decision')
+        count_pack = access.get('requires_consumption') is True and access.get('quota_unit') == 'COUNT'
+        if (decision == 'PURCHASE_REQUIRED' or
+                (decision is None and count_pack and access.get('access_granted') is False
+                 and access.get('remaining') == 0)):
+            raise HTTPException(409, '点评次数不足，请到「我的 → AI 用量与购买」购买')
+        if not count_pack or access.get('access_granted') is not True or decision not in (None, 'ALLOW'):
+            raise HTTPException(503, '一人付未确认可用点评次数')
+
+    async def consume(self, operation):
+        arguments = {'userId': operation['user_id'], 'idempotencyKey': operation['id']}
+        # Always use the same identifier and reason, including after a lost response.
+        result = await self.call('consumption', **arguments)
+        if result.get('status') not in ('SUCCEEDED', 'PROCESSING'):
+            result = await self.call('consume', **arguments, amount=1, reason='AI面试点评')
+        if (result.get('status') != 'SUCCEEDED' or result.get('confirmed') is not True
+                or result.get('idempotency_key') != operation['id']
+                or result.get('quota_unit') != 'COUNT' or result.get('consumed') != 1):
+            raise HTTPException(409, '次数核销尚未确认，请使用原点评操作重试')
+
+    def start_usage(self, uid, kind, model):
+        usage_id = uuid.uuid4().hex
+        with self.database() as db:
+            db.execute('INSERT INTO ai_usage(id,user_id,kind,model,status) VALUES(?,?,?,?,?)',
+                       (usage_id, uid, kind, model, 'started'))
+        return usage_id
+
+    def record_usage(self, usage_id, status, usage=None):
+        def count(key):
+            value = (usage or {}).get(key)
+            return value if type(value) is int and 0 <= value <= 2147483647 else None
+        with self.database() as db:
+            db.execute('UPDATE ai_usage SET status=?,input_tokens=?,output_tokens=? WHERE id=?',
+                       (status, count('prompt_tokens'), count('completion_tokens'), usage_id))
+
+    def router(self, current_session):
+        routes = APIRouter(prefix='/api/billing')
+
+        @routes.get('')
+        async def overview(request: Request):
+            uid = current_session(request).user['id']
+            with self.database() as db:
+                usage = db.execute('SELECT id,kind,model,status,input_tokens,output_tokens,created_at '
+                                   'FROM ai_usage WHERE user_id=? ORDER BY created_at DESC LIMIT 100', (uid,)).fetchall()
+                totals = db.execute('SELECT count(*) AS calls, coalesce(sum(input_tokens),0) AS input_tokens, '
+                                    'coalesce(sum(output_tokens),0) AS output_tokens FROM ai_usage WHERE user_id=?',
+                                    (uid,)).fetchone()
+                purchases = db.execute("SELECT id,action,target,created_at,payload FROM billing_operations "
+                                       "WHERE user_id=? AND kind='purchase' ORDER BY created_at DESC LIMIT 30", (uid,)).fetchall()
+            purchase_history = []
+            for row in purchases:
+                entry = dict(row)
+                entry['verification'] = json.loads(entry.pop('payload') or 'null')
+                purchase_history.append(entry)
+            result = {'enabled': self.enabled, 'usage': [dict(row) for row in usage],
+                      'purchases': purchase_history, 'totals': dict(totals)}
+            if self.enabled:
+                try:
+                    caps, product, access = await asyncio.gather(
+                        self.call('capabilities'), self.call('product'), self.call('access', userId=uid))
+                    if (product.get('capability_status') != 'ENABLED' or product.get('billing_mode') != 'QUANTITY'
+                            or product.get('quota_unit') != 'COUNT'):
+                        raise HTTPException(503, '一人付次数套餐暂未上架')
+                    options = product.get('charging_options', [])
+                    result.update(plans=[{key: plan.get(key) for key in (
+                        'sku_id', 'display_name', 'price', 'currency', 'quota_amount')}
+                        for plan in options if plan.get('quota_unit') == 'COUNT'],
+                        remaining=access.get('remaining'), transaction_query=caps.get('capabilities', {}).get('transaction_query') is True)
+                except HTTPException as error:
+                    result['payment_error'] = error.detail
+            return result
+
+        @routes.post('/purchase')
+        async def purchase(request: Request, body: PurchaseInput):
+            uid = current_session(request).user['id']
+            product = await self.call('product')
+            if (product.get('capability_status') != 'ENABLED' or product.get('billing_mode') != 'QUANTITY'
+                    or product.get('quota_unit') != 'COUNT'):
+                raise HTTPException(503, '一人付次数套餐暂不可购买')
+            plans = product.get('charging_options', [])
+            if not any(p.get('sku_id') == body.sku_id and p.get('quota_unit') == 'COUNT' for p in plans):
+                raise HTTPException(422, '该套餐当前不可购买')
+            operation = self.reserve(uid, 'purchase', body.action.hex, body.sku_id)
+            response = await self.call('purchase', userId=uid, idempotencyKey=operation['id'], skuId=operation['target'])
+            url = response.get('purchase_url')
+            if (response.get('status') != 'READY' or response.get('idempotency_key') != operation['id']
+                    or not isinstance(url, str) or urlsplit(url).scheme != 'https' or not urlsplit(url).hostname):
+                raise HTTPException(503, '购次数入口尚未确认，请重试原操作')
+            return {'id': operation['id'], 'purchase_url': url}
+
+        @routes.get('/purchase/{purchase_id}')
+        async def purchase_status(purchase_id: str, request: Request):
+            uid = current_session(request).user['id']
+            with self.database() as db:
+                row = db.execute("SELECT * FROM billing_operations WHERE id=? AND user_id=? AND kind='purchase'",
+                                 (purchase_id, uid)).fetchone()
+            if not row:
+                raise HTTPException(404, '购买记录不存在')
+            capabilities = await self.call('capabilities')
+            if capabilities.get('capabilities', {}).get('transaction_query') is not True:
+                raise HTTPException(503, '商户尚未开放订单状态查询')
+            result = await self.call('transaction', user_id=uid, idempotency_key=purchase_id)
+            if result.get('user_id') != uid or result.get('idempotency_key') != purchase_id:
+                raise HTTPException(503, '平台返回的订单与查询不一致')
+            verification = {'status': result.get('status'), 'checked_at': result.get('checked_at')}
+            with self.database() as db:
+                self.update_operation(db, row, 'verified', verification)
+            return verification
+
+        return routes

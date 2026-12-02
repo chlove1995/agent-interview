@@ -111,3 +111,59 @@ def test_feedback_is_private_per_user_and_question(tmp_path, monkeypatch):
     with TestClient(create_app(settings)) as client:
         assert client.post('/api/auth/login', headers=WRITE, json={'username': 'Alice', 'password': 'test-password-123'}).status_code == 200
         assert client.get(path + '/feedback').json()['content'] == '评分：60/100\n遗漏重点：任务状态'
+
+def test_paid_feedback_recovers_after_lost_consumption_response(tmp_path, monkeypatch):
+    import uuid
+    from fastapi import HTTPException
+    from backend.billing import Billing
+
+    monkeypatch.setenv('LLM_API_KEY', 'mock-key')
+    monkeypatch.setenv('LLM_MODEL', 'mock-model')
+    monkeypatch.setenv('LLM_BASE_URL', 'https://model.example/v1')
+    question = next(q for q in read_data('questions') if q.get('reference_answer'))
+    path = f'/api/questions/{question["id"]}'
+    debit_ids = []
+    model_calls = []
+    entitled = False
+
+    async def payment(self, operation, **data):
+        if operation == 'access':
+            return {'access_granted': entitled, 'remaining': int(entitled),
+                    'requires_consumption': True, 'quota_unit': 'COUNT'}
+        if operation in ('product', 'capabilities'):
+            return {}
+        key = data['idempotencyKey']
+        if operation == 'consume':
+            debit_ids.append(key)
+            raise HTTPException(503, 'Payment response lost')
+        assert operation == 'consumption'
+        if key not in debit_ids:
+            return {}
+        return {'status': 'SUCCEEDED', 'confirmed': True, 'idempotency_key': key,
+                'quota_unit': 'COUNT', 'consumed': 1}
+
+    def model(request):
+        model_calls.append(request)
+        return httpx.Response(200, json={
+            'choices': [{'message': {'content': '评分：60/100\n遗漏重点：任务状态'}}],
+            'usage': {'prompt_tokens': 20, 'completion_tokens': 10},
+        })
+
+    monkeypatch.setattr(Billing, 'call', payment)
+    settings = Settings(database_path=str(tmp_path / 'paid.sqlite3'), billing_enabled=True)
+    with TestClient(create_app(settings, httpx.MockTransport(model))) as client:
+        assert signup(client).status_code == 200
+        assert client.put(path + '/note', headers=WRITE, json={'content': '我的理解'}).status_code == 200
+        headers = {**WRITE, 'X-AI-Action': str(uuid.uuid4())}
+        assert client.post(path + '/feedback', headers=headers).status_code == 409
+        assert not model_calls and not debit_ids
+        entitled = True
+        assert client.post(path + '/feedback', headers=headers).status_code == 503
+        assert client.get(path + '/feedback').json()['content'] == ''
+        retry = client.post(path + '/feedback', headers=headers)
+        assert retry.status_code == 200
+        assert client.post(path + '/feedback', headers=headers).json() == retry.json()
+        assert len(model_calls) == len(debit_ids) == 1
+        assert client.get('/api/billing').json()['totals'] == {'calls': 1, 'input_tokens': 20, 'output_tokens': 10}
+        assert signup(client, 'Bobby').status_code == 200
+        assert client.get('/api/billing').json()['usage'] == []

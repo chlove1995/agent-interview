@@ -19,7 +19,7 @@ const props = defineProps({
   compact: { type: Boolean, default: false },
   panel: { type: String, default: null },
 })
-const emit = defineEmits(['toggle', 'panel', 'mark', 'draft', 'expired', 'favorite', 'term', 'login'])
+const emit = defineEmits(['toggle', 'panel', 'mark', 'draft', 'expired', 'favorite', 'term', 'login', 'billing'])
 const busy = ref(false)
 const q = computed(() => props.question)
 const hasNote = computed(() => !!props.user && props.draft?.hasSavedNote === true)
@@ -61,6 +61,7 @@ async function saveNote(remove = false) {
 const feedback = ref(null)
 const feedbackBusy = ref(false)
 const feedbackError = ref('')
+let feedbackAction = ''
 const feedbackPreview = ref('')
 const feedbackStreaming = ref(false)
 const feedbackStage = ref('preparing')
@@ -135,7 +136,15 @@ async function requestFeedback(generate = false) {
       feedbackStage.value = 'preparing'
       feedbackStreaming.value = true
       feedbackPreview.value = ''
-      feedback.value = await api(path + '?stream=true', { method: 'POST' }, readFeedback)
+      const key = ['opcpay-feedback', props.user.id, q.value.id].join(':')
+      try { feedbackAction = localStorage.getItem(key) || feedbackAction } catch {}
+      feedbackAction ||= crypto.randomUUID()
+      try { localStorage.setItem(key, feedbackAction) } catch {}
+      feedback.value = await api(path + '?stream=true', {
+        method: 'POST', headers: { 'X-AI-Action': feedbackAction },
+      }, readFeedback)
+      feedbackAction = ''
+      try { localStorage.removeItem(key) } catch {}
     } else {
       feedback.value = await api(path)
     }
@@ -254,6 +263,7 @@ watch(() => props.panel, value => {
           </component>
         </div>
         <p v-if="feedbackError" class="feedback-error" role="alert">{{ feedbackError }}</p>
+        <button v-if="feedbackError.includes('次数不足')" type="button" class="soft-button" @click="emit('billing')">查看套餐与购买</button>
         <button v-if="!feedbackStreaming" type="button" class="primary-button" :disabled="feedbackBusy || confirmingFeedback || draft?.dirty" @click="generateFeedback">{{ feedbackBusy ? '读取中…' : !feedback ? '重新读取点评' : feedback.content ? '重新生成点评' : '生成点评' }}</button>
       </template>
     </section>

@@ -67,7 +67,7 @@ async def limited_json(request):
         raise HTTPException(422, '请求格式错误') from None
 
 
-def router(database, current_session, settings, categories, transport=None, *, initialize_storage=True):
+def router(database, current_session, settings, categories, transport=None, *, initialize_storage=True, billing=None):
     routes = APIRouter(prefix='/api/import')
     allowed_categories = {category['k'] for category in categories}
     if initialize_storage:
@@ -124,7 +124,12 @@ def router(database, current_session, settings, categories, transport=None, *, i
                   '"answer":"参考回答至少40字","category":"分类键"}]}。分类键：' + ','.join(sorted(allowed_categories)))
         active.add(uid)
         last_run[uid] = time.time()
+        usage_id = None
+        usage = None
+        usage_status = 'failed'
         try:
+            if billing:
+                usage_id = billing.start_usage(uid, 'image_import', model)
             async with httpx.AsyncClient(timeout=120, transport=transport) as client:
                 response = await client.post(base + '/chat/completions', headers={'Authorization': f'Bearer {key}'}, json={
                     'model': model, 'max_tokens': 12000, 'response_format': {'type': 'json_object'},
@@ -134,7 +139,9 @@ def router(database, current_session, settings, categories, transport=None, *, i
                 if response.is_error:
                     raise HTTPException(502, f'模型服务拒绝请求（{response.status_code}），请检查密钥、视觉模型能力及额度')
                 try:
-                    result = json.loads(response.json()['choices'][0]['message']['content'])
+                    payload = response.json()
+                    usage = payload.get('usage')
+                    result = json.loads(payload['choices'][0]['message']['content'])
                 except (ValueError, KeyError, IndexError, TypeError):
                     raise HTTPException(502, '模型未返回有效问答，请重试或换更清晰的图片') from None
             if not isinstance(result, dict):
@@ -147,11 +154,14 @@ def router(database, current_session, settings, categories, transport=None, *, i
             with database() as db:
                 db.execute('INSERT INTO question_import_drafts VALUES(?,?,?,?,?)',
                            (draft_id, uid, json.dumps(entries, ensure_ascii=False), None, time.time()))
+            usage_status = 'completed'
             return {'draft_id': draft_id, 'entries': entries, 'notice': 'AI生成参考回答，尚未核验。请校对后再确认公开入库。'}
         except httpx.RequestError:
             raise HTTPException(502, '模型服务连接失败或超时，请稍后重试') from None
         finally:
             active.discard(uid)
+            if usage_id:
+                billing.record_usage(usage_id, usage_status, usage)
 
     @routes.post('/{draft_id}/commit')
     async def commit(draft_id: str, request: Request):
