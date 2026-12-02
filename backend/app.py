@@ -458,8 +458,33 @@ def create_app(settings=None, transport=None):
                         raise HTTPException(409, '理解已修改，请重新生成点评')
                 return {**dict(row), 'stale': False}
 
-            model_errors = (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError)
-            error_message = '模型未返回完整点评，请稍后重试'
+            model_errors = (ValueError, KeyError, IndexError, TypeError, AttributeError)
+            error_message = '模型返回的点评格式不完整，请稍后重试'
+
+            def provider_error(status=None, payload=None):
+                error = payload.get('error', payload) if isinstance(payload, dict) else {}
+                error = error if isinstance(error, dict) else {}
+                codes = (error.get('code'), error.get('type'))
+                if any(code in ('insufficient_quota', 'Arrearage', 'QuotaExceeded', 'BillingNotEnabled',
+                                'billing_hard_limit_reached') for code in codes):
+                    return '模型服务报告额度或计费问题，请查看模型平台的用量与余额'
+                if status == 429:
+                    return '模型服务请求过于频繁或达到调用限制，请稍后再试'
+                if status in (401, 403):
+                    return '模型服务拒绝访问，请检查 API 密钥和模型权限'
+                return f'模型服务请求失败（HTTP {status}）' if status else '模型服务返回错误，请查看模型平台'
+
+            async def require_model_response(response):
+                if not response.is_error:
+                    return
+                try:
+                    await response.aread()
+                    detail = provider_error(response.status_code, response.json())
+                except ValueError:
+                    detail = provider_error(response.status_code)
+                logger.warning('Feedback provider HTTP status=%s', response.status_code)
+                raise HTTPException(502, detail)
+
             if stream:
                 def event(kind, value):
                     return json.dumps({'type': kind, 'value': value}, ensure_ascii=False) + '\n'
@@ -468,10 +493,11 @@ def create_app(settings=None, transport=None):
                     try:
                         content = ''
                         finished = False
+                        yield event('stage', 'waiting')
                         async with app.state.http.stream(
                             'POST', endpoint, timeout=60, headers=headers, json={**model_input, 'stream': True},
                         ) as response:
-                            response.raise_for_status()
+                            await require_model_response(response)
                             async for line in response.aiter_lines():
                                 if not line.startswith('data:'):
                                     continue
@@ -480,25 +506,35 @@ def create_app(settings=None, transport=None):
                                     break
                                 chunk = json.loads(payload)
                                 if 'error' in chunk:
-                                    raise ValueError('model stream error')
+                                    raise HTTPException(502, provider_error(payload=chunk))
                                 choices = chunk.get('choices') or []
                                 if not choices:
                                     continue
                                 choice = choices[0]
                                 delta = (choice.get('delta') or {}).get('content') or ''
                                 if delta:
+                                    if not content:
+                                        yield event('stage', 'writing')
                                     content += delta
                                     if len(content) > 12000:
                                         raise ValueError('feedback too long')
                                     yield event('delta', delta)
+                                if choice.get('finish_reason') == 'length':
+                                    raise HTTPException(502, '点评达到单次输出长度上限，内容被截断')
                                 if choice.get('finish_reason'):
                                     finished = choice['finish_reason'] == 'stop'
                         if not finished:
-                            raise ValueError('incomplete feedback')
+                            raise HTTPException(502, '模型响应在完成前中断，请稍后重试')
+                        yield event('stage', 'saving')
                         yield event('done', save_result(content))
                     except HTTPException as error:
                         yield event('error', error.detail)
-                    except model_errors:
+                    except httpx.TimeoutException:
+                        yield event('error', '等待模型响应超时，请稍后重试')
+                    except httpx.RequestError:
+                        yield event('error', '连接模型服务时网络中断，请稍后重试')
+                    except model_errors as error:
+                        logger.warning('Invalid feedback result: %s', type(error).__name__)
                         yield event('error', error_message)
                     finally:
                         feedback_active.discard(uid)
@@ -509,8 +545,15 @@ def create_app(settings=None, transport=None):
 
             try:
                 response = await app.state.http.post(endpoint, timeout=60, headers=headers, json=model_input)
-                response.raise_for_status()
-                return save_result(response.json()['choices'][0]['message']['content'])
+                await require_model_response(response)
+                choice = response.json()['choices'][0]
+                if choice.get('finish_reason') == 'length':
+                    raise HTTPException(502, '点评达到单次输出长度上限，内容被截断')
+                return save_result(choice['message']['content'])
+            except httpx.TimeoutException:
+                raise HTTPException(502, '等待模型响应超时，请稍后重试') from None
+            except httpx.RequestError:
+                raise HTTPException(502, '连接模型服务时网络中断，请稍后重试') from None
             except model_errors:
                 raise HTTPException(502, error_message) from None
         finally:

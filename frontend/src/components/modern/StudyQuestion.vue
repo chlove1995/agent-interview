@@ -63,6 +63,13 @@ const feedbackBusy = ref(false)
 const feedbackError = ref('')
 const feedbackPreview = ref('')
 const feedbackStreaming = ref(false)
+const feedbackStage = ref('preparing')
+const feedbackStageLabels = {
+  preparing: '正在准备本题的理解和参考答案',
+  waiting: '已发送给 AI，正在等待模型响应',
+  writing: 'AI 正在输出点评',
+  saving: '点评已生成，正在保存',
+}
 const feedbackText = computed(() => feedbackStreaming.value ? feedbackPreview.value : feedback.value?.content || '')
 const scoreLine = /^评分[：:]\s*(100|[1-9]?[0-9])\s*\/\s*100$/
 const feedbackScore = computed(() => {
@@ -100,7 +107,13 @@ async function readFeedback(response) {
       for (const line of lines) {
         if (!line) continue
         const event = JSON.parse(line)
-        if (event.type === 'delta') feedbackPreview.value += event.value
+        if (event.type === 'stage' && Object.hasOwn(feedbackStageLabels, event.value)) {
+          feedbackStage.value = event.value
+        }
+        if (event.type === 'delta') {
+          feedbackStage.value = 'writing'
+          feedbackPreview.value += event.value
+        }
         if (event.type === 'error') throw new Error(event.value)
         if (event.type === 'done') result = event.value
       }
@@ -119,6 +132,7 @@ async function requestFeedback(generate = false) {
   try {
     const path = `/questions/${q.value.id}/feedback`
     if (generate) {
+      feedbackStage.value = 'preparing'
       feedbackStreaming.value = true
       feedbackPreview.value = ''
       feedback.value = await api(path + '?stream=true', { method: 'POST' }, readFeedback)
@@ -225,7 +239,12 @@ watch(() => props.panel, value => {
         </div>
         <p class="feedback-help">将已保存的理解与参考答案发送给 AI，分析遗漏重点和常见面试考点。结果仅本人可见。</p>
         <p v-if="draft?.dirty || feedback?.stale" class="feedback-help">{{ draft?.dirty ? '请先保存修改后的理解。' : '理解已更新，当前显示的是上一次点评。' }}</p>
-        <p v-if="feedbackStreaming && !feedbackLines.length && feedbackScore === null" class="feedback-help" role="status">正在分析本题，稍后会逐段显示点评…</p>
+        <div class="feedback-progress" role="status">
+          <span v-if="feedbackStreaming" class="feedback-stage">
+            <span class="feedback-stage-spinner" aria-hidden="true"></span>
+            {{ feedbackStageLabels[feedbackStage] }}
+          </span>
+        </div>
         <div v-if="feedbackLines.length" class="feedback-content" :class="{ 'feedback-live': feedbackStreaming }">
           <component v-for="(line, index) in feedbackLines" :key="index" :is="line.title ? 'h4' : 'p'"
             :class="{ 'feedback-section-title': line.title, 'feedback-issue': line.issue }">
@@ -235,7 +254,7 @@ watch(() => props.panel, value => {
           </component>
         </div>
         <p v-if="feedbackError" class="feedback-error" role="alert">{{ feedbackError }}</p>
-        <button type="button" class="primary-button" :disabled="feedbackBusy || confirmingFeedback || draft?.dirty" @click="generateFeedback">{{ feedbackStreaming ? '生成中…' : feedbackBusy ? '读取中…' : !feedback ? '重新读取点评' : feedback.content ? '重新生成点评' : '生成点评' }}</button>
+        <button v-if="!feedbackStreaming" type="button" class="primary-button" :disabled="feedbackBusy || confirmingFeedback || draft?.dirty" @click="generateFeedback">{{ feedbackBusy ? '读取中…' : !feedback ? '重新读取点评' : feedback.content ? '重新生成点评' : '生成点评' }}</button>
       </template>
     </section>
     <p v-if="!panel" class="answer-collapsed">先口述一遍，再展开答案对照</p>

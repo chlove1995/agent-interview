@@ -261,3 +261,7 @@ html[data-theme=dark] .feedback-content .feedback-issue:is(h4),html[data-theme=d
 .feedback-score strong{font-size:19px;line-height:1.15;font-variant-numeric:tabular-nums}
 .feedback-score-low{border-color:var(--rule);background:var(--panel);color:var(--red)}
 html[data-theme=dark] .feedback-score-low{color:#f1a4b6}
+.feedback-stage{display:flex;align-items:center;gap:9px;margin:12px 0;padding:9px 12px;border:1px solid var(--blue-line);border-radius:10px;background:var(--blue-soft);color:var(--blue);font-size:13px;font-weight:600}
+.feedback-stage-spinner{width:14px;height:14px;flex:none;border:2px solid currentColor;border-inline-end-color:transparent;border-radius:50%;animation:feedback-spin .8s linear infinite}
+@keyframes feedback-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.feedback-stage-spinner{animation:none}}
