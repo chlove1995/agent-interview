@@ -1,6 +1,7 @@
 """Server-side OPCPay operations and AI usage history."""
 import asyncio
 import json
+import logging
 import subprocess
 import uuid
 from pathlib import Path
@@ -8,6 +9,8 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
+
+logger = logging.getLogger(__name__)
 
 BRIDGE = Path(__file__).with_name('opcpay') / 'bridge.mjs'
 SCHEMA = (
@@ -67,8 +70,9 @@ class Billing:
                 return response['data']
             if response.get('status') == 404 and operation == 'consumption':
                 return {}
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
+            logger.warning('OPCPay %s failed (HTTP %s)', operation, response.get('status', 0))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            logger.warning('OPCPay %s bridge failed (%s)', operation, type(error).__name__)
         raise HTTPException(503, '暂时无法核验一人付结果，请稍后使用原记录重试')
 
     def reserve(self, uid, kind, action, target):
@@ -111,6 +115,15 @@ class Billing:
                 or result.get('idempotency_key') != operation['id']
                 or result.get('quota_unit') != 'COUNT' or result.get('consumed') != 1):
             raise HTTPException(409, '次数核销尚未确认，请使用原点评操作重试')
+
+    async def entry_expired(self, operation):
+        try:
+            result = await self.call('purchase_entry', userId=operation['user_id'],
+                                     idempotencyKey=operation['id'])
+        except HTTPException:
+            return False
+        return (result.get('status') == 'EXPIRED' and result.get('user_id') == operation['user_id']
+                and result.get('idempotency_key') == operation['id'])
 
     def start_usage(self, uid, kind, model):
         usage_id = uuid.uuid4().hex
@@ -175,11 +188,18 @@ class Billing:
             if not any(p.get('sku_id') == body.sku_id and p.get('quota_unit') == 'COUNT' for p in plans):
                 raise HTTPException(422, '该套餐当前不可购买')
             operation = self.reserve(uid, 'purchase', body.action.hex, body.sku_id)
-            response = await self.call('purchase', userId=uid, idempotencyKey=operation['id'], skuId=operation['target'])
+            try:
+                response = await self.call('purchase', userId=uid, idempotencyKey=operation['id'], skuId=operation['target'])
+            except HTTPException:
+                if await self.entry_expired(operation):
+                    raise HTTPException(410, '原购买入口已过期，请再次点击获取新入口') from None
+                raise
             url = response.get('purchase_url')
             qr_link = response.get('purchase_qr_code')
             if (response.get('status') != 'READY' or response.get('idempotency_key') != operation['id']
                     or not checkout_link(url)):
+                if await self.entry_expired(operation):
+                    raise HTTPException(410, '原购买入口已过期，请再次点击获取新入口')
                 raise HTTPException(503, '购次数入口尚未确认，请重试原操作')
             return {'id': operation['id'], 'purchase_url': url,
                     'browser_url': qr_link if checkout_link(qr_link, native=False) else None}
@@ -199,6 +219,8 @@ class Billing:
             if result.get('user_id') != uid or result.get('idempotency_key') != purchase_id:
                 raise HTTPException(503, '平台返回的订单与查询不一致')
             verification = {'status': result.get('status'), 'checked_at': result.get('checked_at')}
+            if verification['status'] in ('PENDING', 'UNKNOWN'):
+                verification['entry_expired'] = await self.entry_expired(row)
             with self.database() as db:
                 self.update_operation(db, row, 'verified', verification)
             return verification

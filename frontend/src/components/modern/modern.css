@@ -269,7 +269,22 @@ html[data-theme=dark] .feedback-score-low{color:#f1a4b6}
 .billing-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--rule);font-size:13px}.billing-row small{display:block;color:var(--ink2);margin-top:4px}.billing-row button{flex-shrink:0}
 
 .account-page { display: grid; gap: 1rem; }
-.account-page > .soft-button { justify-self: start; }
+.account-page .account-back { display: inline-flex; align-items: center; justify-self: start; gap: .3rem; min-height: 44px; padding: 0 .5rem; border: 0; border-radius: 10px; color: var(--blue); background: transparent; font: inherit; }
+.account-page .account-card { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; padding: clamp(16px, 4vw, 25px); margin: 0; }
+.account-card .account-portrait { width: clamp(54px, 15vw, 70px); overflow: hidden; }
+.account-card .account-portrait img { width: 100%; height: 100%; border-radius: inherit; }
+.account-card-copy h2 { margin: 0 0 4px; font-size: 19px; overflow-wrap: anywhere; }
+.account-card-copy p, .account-card-message { margin: 0; color: var(--ink2); font-size: 12px; }
+.account-card .account-card-message { grid-column: 1 / -1; }
+.account-card .feedback-error { color: var(--red); }
+.account-card-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.account-card-actions button { min-height: 44px; white-space: nowrap; }
+.account-page .account-session { margin: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.is-account .hero-eyebrow, .is-account .hero-copy > p { display: none; }
+@media (max-width: 520px) {
+  .account-page .account-card { grid-template-columns: auto minmax(0, 1fr); }
+  .account-card-actions { grid-column: 1 / -1; border-top: 1px solid var(--rule); padding-top: 12px; }
+}
 .account-avatar { grid-column: 1 / -1; display: grid; gap: .5rem; }
 .account-avatar img, .avatar-orb img { width: 56px; height: 56px; object-fit: cover; border-radius: 16px; }
 .account-avatar input { max-width: 100%; }

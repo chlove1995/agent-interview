@@ -1,9 +1,11 @@
 <script setup>
+import ProfilePage from './ProfilePage.vue'
 import TermsPage from './TermsPage.vue'
 import AnswerHistory from './AnswerHistory.vue'
 import AiUsage from './AiUsage.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import AuthPanel from '../AuthPanel.vue'
+import AccountProfile from './AccountProfile.vue'
 import QuestionCard from './StudyQuestion.vue'
 import QuestionImport from '../QuestionImport.vue'
 import QuestionDirectory from '../QuestionDirectory.vue'
@@ -16,6 +18,7 @@ import realIcon from './quick-icons/real.png'
 import knowledgeIcon from './quick-icons/knowledge.png'
 import favoritesIcon from './quick-icons/favorites.png'
 import './modern.css'
+import './account.css'
 
 const props = defineProps({ questions: Array, allQuestions: Array, categories: Array, sources: Array, filters: Object, done: Object, drafts: Object, user: Object, epoch: Number, loading: Boolean, error: String, warning: String, theme: String })
 const emit = defineEmits(['session', 'draft', 'mark', 'theme', 'download', 'retry', 'imported'])
@@ -80,7 +83,8 @@ const subtitle = computed(() => ({
   guide: '题目目录 · 点击定位',
   library: '知识分类 · 按主题练习',
   sources: '图片识别 · 校对问答 · 确认入库',
-  profile: '账号、进度与阅读设置',
+  account: props.user ? '管理你的账号与登录信息' : '登录后可保存私人备注',
+  profile: '集中学习 · 进度追踪 · 高效备考',
 })[tab.value] || '')
 const libraryCategories = computed(() => props.categories.map(c => ({ ...c, count: fullBank.value.filter(q => q.c === c.k).length })))
 const selectedShortcut = computed(() => onlyFavorites.value ? 'favorites' : props.filters.tags.includes('hot') ? 'hot' : props.filters.src === 'local' ? 'real' : 'all')
@@ -158,11 +162,12 @@ function resetSearch() {
 </script>
 
 <template>
-  <div class="modern-app" :class="{ 'is-studying': tab === 'study' }">
+  <div class="modern-app" :class="{ 'is-studying': tab === 'study', 'is-account': tab === 'account', 'is-profile': tab === 'profile' }">
     <header v-if="tab !== 'terms' && tab !== 'history' && tab !== 'usage'" class="app-hero" :class="{ 'hero-small': tab !== 'study' }">
       <div class="hero-inner">
+        <button v-if="tab === 'account'" type="button" class="account-hero-back" aria-label="返回" @click="switchTab(accountSource)"><AppIcon name="left" :size="24" /></button>
         <div class="hero-copy"><div class="hero-eyebrow"><AppIcon name="spark" :size="16" /> YOUR NEXT CHAPTER</div><h1>{{ pageTitle }}</h1><p>{{ tab === 'study' ? 'AI 智能体 · 面试刷题 · 系统学习' : subtitle }}</p></div>
-        <RobotMascot v-if="tab === 'study'" />
+        <RobotMascot v-if="tab === 'study' || tab === 'profile' || tab === 'account'" />
         <!-- <button class="hero-profile" aria-label="前往我的账号" @click="switchTab('profile')"><AppIcon name="user" :size="21" /><span>{{ user?.username || '登录' }}</span></button> -->
       </div>
     </header>
@@ -229,18 +234,13 @@ function resetSearch() {
         </div>
       </section>
       <section v-else-if="tab === 'account'" class="modern-profile account-page">
-        <button type="button" class="soft-button" @click="switchTab(accountSource)">返回</button>
-        <div v-if="user" class="profile-intro">
-          <span class="avatar-orb"><img v-if="user.avatar_url" :src="user.avatar_url" alt="个人头像"><AppIcon v-else name="user" :size="25" /></span>
-          <strong>{{ user.username }}</strong>
-        </div>
-        <AuthPanel ref="loginForm" :user="user" :compact="Boolean(user)" :configured="true" @session="emit('session', $event)" />
+        <AccountProfile v-if="user" :key="user.id" :user="user" :total="fullBank.length" :mastered="mastered" :favorites="favoriteCount" @session="emit('session', $event)" />
+        <AuthPanel v-else ref="loginForm" class="account-auth-card" :configured="true" @session="emit('session', $event)" />
       </section>
-      <section v-else class="modern-profile">
-        <section class="settings-card terms-profile-entry">
-          <button type="button" @click="goToLogin"><AppIcon name="user" :size="21" /><span>{{ user ? '账号管理' : '登录 / 注册' }}</span><AppIcon name="right" :size="16" /></button>
-        </section>
-        <div class="profile-stats"><div><strong>{{ fullBank.length }}</strong><span>题库总量</span></div><div><strong>{{ mastered }}</strong><span>已掌握</span></div><button @click="quickFilter('favorites')"><strong>{{ favoriteCount }}</strong><span>我的收藏</span></button></div><section class="settings-card terms-profile-entry"><button type="button" @click="switchTab('usage')"><AppIcon name="spark" :size="21" /><span>AI 用量与购买<small>查看点评次数和调用记录</small></span><AppIcon name="right" :size="16" /></button></section><section class="settings-card terms-profile-entry"><button type="button" @click="switchTab('history')"><AppIcon name="history" :size="21" /><span>答题历史<small>按日期回看答过的题</small></span><AppIcon name="right" :size="16" /></button></section><section class="settings-card terms-profile-entry"><button @click="openTerm()"><AppIcon name="book" :size="21" /><span>专业名称 · 英文朗读<small>&#26597;&#30475;&#20840;&#37096;&#33521;&#25991; &#183; &#26391;&#35835;&#19982;&#22797;&#21046;</small></span><AppIcon name="right" :size="16" /></button></section><section class="settings-card"><h2>学习设置</h2><button @click="emit('theme', theme === 'dark' ? 'light' : 'dark')"><AppIcon name="moon" :size="21" /><span>{{ theme === 'dark' ? '切换日间模式' : '切换夜间模式' }}</span><AppIcon name="right" :size="16" /></button><button @click="emit('download')"><AppIcon name="file" :size="21" /><span>导出题库 Markdown</span><AppIcon name="right" :size="16" /></button><p>阅读位置、收藏和掌握状态保存在当前浏览器。私人备注仅本人可见。</p></section><p v-if="warning" class="connection-note">{{ warning }}</p></section>
+      <ProfilePage v-else :user="user" :total="fullBank.length" :mastered="mastered"
+        :favorites="favoriteCount" :theme="theme" :warning="warning"
+        @account="goToLogin" @favorites="quickFilter('favorites')" @navigate="switchTab"
+        @terms="openTerm()" @theme="emit('theme', $event)" @download="emit('download')" />
     </main>
     <div class="app-dock">
       <nav v-if="tab === 'study'" class="study-controls" aria-label="切换题目"><button class="previous-control" :disabled="index === 0 || !studyQuestions.length" @click="turn(-1)"><AppIcon name="left" :size="18" />上一题</button><button class="mastered-control" :class="{ selected: current && done[current.id] }" :aria-pressed="!!(current && done[current.id])" :disabled="!current" @click="current && emit('mark', current.id)"><AppIcon name="check" :size="21" />{{ current && done[current.id] ? '已掌握' : '标记掌握' }}</button><button class="next-control" :disabled="index >= studyQuestions.length - 1" @click="turn(1)">下一题<AppIcon name="right" :size="20" /></button></nav>

@@ -8,6 +8,7 @@ const operations = {
   capabilities: () => sdk.capabilities(),
   access: () => sdk.access(input.userId),
   purchase: () => sdk.purchase(input),
+  purchase_entry: () => sdk.purchaseQuery(input.userId, input.idempotencyKey),
   transaction: () => sdk.transactionQuery(input),
   consume: () => sdk.consume(input),
   consumption: () => sdk.consumption(input.userId, input.idempotencyKey),

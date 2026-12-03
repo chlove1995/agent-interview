@@ -34,6 +34,10 @@ function loadProgress() {
   } catch { done.value = {} }
 }
 function setSession(next) {
+  if (next && next.id === user.value?.id) {
+    user.value = next
+    return
+  }
   accountEpoch.value++
   user.value = next
   drafts.value = {}

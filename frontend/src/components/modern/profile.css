@@ -1,0 +1,115 @@
+.is-profile .hero-inner {
+  max-width: 740px;
+  min-height: 158px;
+  padding: 30px 28px 38px;
+}
+.is-profile .hero-copy { z-index: 1; position: relative; max-width: 67%; }
+.is-profile .hero-eyebrow { display: none; }
+.is-profile .hero-copy > p { font-size: clamp(12px, 2.7vw, 16px); }
+.is-profile .hero-inner > .robot-mascot {
+  right: clamp(4px, 4vw, 30px);
+  top: auto;
+  bottom: 12px;
+  width: clamp(116px, 30vw, 200px);
+  height: auto;
+  max-height: 170px;
+}
+.is-profile .hero-small + .modern-main { padding-top: 8px; }
+.modern-profile.profile-page {
+  position: relative;
+  display: grid;
+  gap: 11px;
+  margin: 0 auto;
+}
+.profile-account-card, .profile-row, .profile-settings {
+  border: 1px solid var(--rule);
+  background: var(--panel);
+  border-radius: 22px;
+}
+.profile-account-card {
+  --portrait-size: clamp(56px, 15vw, 76px);
+  position: relative;
+  background: linear-gradient(120deg, var(--panel), var(--sink));
+  box-shadow: 0 8px 24px #3a30851c;
+}
+.profile-account-link, .profile-row {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  gap: 13px;
+  align-items: center;
+  width: 100%;
+  padding: 14px 16px;
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.profile-account-link { border: 0; border-radius: inherit; background: transparent; }
+.profile-portrait {
+  width: var(--portrait-size);
+  height: var(--portrait-size);
+  border-radius: 17px;
+  object-fit: cover;
+  background: var(--gradient);
+}
+.profile-account-name { display: grid; gap: 3px; min-width: 0; }
+.profile-account-name strong { font-size: clamp(18px, 4.4vw, 25px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-account-name small, .profile-row small { color: var(--ink2); }
+.profile-account-card:has(.profile-account-id) .profile-account-name { align-self: start; }
+.profile-account-id {
+  position: absolute;
+  inset-inline: calc(var(--portrait-size) + 29px) 43px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink2);
+  font-size: 12px;
+}
+.profile-account-id > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-account-id button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink2);
+}
+.profile-account-id small {
+  position: absolute;
+  top: 100%;
+  z-index: 2;
+  border-radius: 8px;
+  padding: 6px 9px;
+  background: var(--panel);
+  box-shadow: 0 3px 14px #31266c28;
+}
+.profile-page .profile-overview {
+  margin: 0;
+  padding: 10px 0;
+  border-color: #a2a3ff70;
+  background: radial-gradient(ellipse at top left, #ada3fa90, transparent 70%), linear-gradient(120deg,#416bf1,#7130ed);
+  box-shadow: 0 9px 22px #6047ca29;
+  color: #fff;
+}
+.profile-page .profile-overview > * { gap: 3px; line-height: 1.15; }
+.profile-page .profile-overview strong, .profile-page .profile-overview span, .profile-page .profile-overview button { color: #fff; }
+.profile-page .profile-overview > * + * { border-inline-start: 1px solid #ffffff56; }
+.profile-page .profile-overview > button:hover { background: #ffffff20; }
+.profile-star { fill: #ffb94d; color: #ffedc9; }
+.profile-links { display: grid; gap: 11px; }
+.profile-row > span:nth-child(2) { display: grid; gap: 3px; }
+.profile-row strong { font-size: 16px; }
+.profile-row small { font-size: 12px; }
+.profile-account-link:hover, .profile-row:hover { background: var(--sink); }
+.profile-settings { padding: 16px 14px 12px; }
+.profile-settings h2 { margin: 0 0 9px; padding-inline-start: 10px; border-inline-start: 4px solid var(--blue); font-size: 19px; }
+.profile-settings .profile-row { border: 0; border-radius: 10px; padding: 10px 0; }
+.profile-settings .profile-row + .profile-row { border-top: 1px solid var(--rule); }
+.profile-settings p { margin: 9px 0 0; color: var(--ink2); font-size: 11px; }
+.profile-switch { display: block; width: 42px; height: 24px; border-radius: 24px; padding: 3px; background: #8586a1; }
+.profile-switch::before { content: ''; display: block; width: 18px; height: 18px; border-radius: 50%; background: white; }
+[aria-checked='true'] > .profile-switch { background: var(--gradient); }
+[aria-checked='true'] > .profile-switch::before { transform: translateX(18px); }

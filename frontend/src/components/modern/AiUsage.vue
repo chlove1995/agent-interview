@@ -22,13 +22,21 @@ async function load() {
   finally { busy.value = false }
 }
 
+function clearAction(key, action) {
+  const matches = current => current?.replaceAll('-', '') === action?.replaceAll('-', '')
+  if (matches(actions.get(key))) actions.delete(key)
+  try {
+    if (matches(localStorage.getItem(key))) localStorage.removeItem(key)
+  } catch {}
+}
+
 async function buy(plan) {
   busy.value = true
   error.value = ''
   checkout.value = null
   const key = 'opcpay-purchase:' + props.user.id + ':' + plan.sku_id
+  let action = actions.get(key)
   try {
-    let action = actions.get(key)
     try { action = localStorage.getItem(key) || action } catch {}
     if (!action) action = crypto.randomUUID()
     actions.set(key, action)
@@ -36,8 +44,10 @@ async function buy(plan) {
     checkout.value = await api('/billing/purchase', {
       method: 'POST', body: JSON.stringify({ action, sku_id: plan.sku_id }),
     })
-  } catch (failure) { error.value = failure.message }
-  finally { busy.value = false }
+  } catch (failure) {
+    if (failure.status === 410) clearAction(key, action)
+    error.value = failure.message
+  } finally { busy.value = false }
   if (checkout.value) await load()
 }
 
@@ -52,13 +62,8 @@ async function check(order) {
   try {
     const status = await api('/billing/purchase/' + order.id)
     statuses.value[order.id] = status
-    if (['PAID', 'REFUNDED'].includes(status.status)) {
-      const key = 'opcpay-purchase:' + props.user.id + ':' + order.target
-      const matches = action => action?.replaceAll('-', '') === order.action
-      if (matches(actions.get(key))) actions.delete(key)
-      try {
-        if (matches(localStorage.getItem(key))) localStorage.removeItem(key)
-      } catch {}
+    if (['PAID', 'REFUNDED'].includes(status.status) || status.entry_expired) {
+      clearAction('opcpay-purchase:' + props.user.id + ':' + order.target, order.action)
     }
   } catch (failure) { error.value = failure.message }
   finally { busy.value = false }
@@ -103,7 +108,7 @@ onMounted(load)
         <div class="terms-toolbar"><h2>购买记录</h2></div>
         <div v-for="order in overview.purchases" :key="order.id" class="billing-row">
           <span>{{ overview.plans?.find(plan => plan.sku_id === order.target)?.display_name || '点评次数包' }}
-            <small>{{ formatDate(order.created_at) }} · {{ orderLabels[(statuses[order.id] || order.verification)?.status] || '待查询' }}</small>
+            <small>{{ formatDate(order.created_at) }} · {{ orderLabels[(statuses[order.id] || order.verification)?.status] || '待查询' }}<template v-if="(statuses[order.id] || order.verification)?.entry_expired"> · 入口已过期</template></small>
             <small v-if="(statuses[order.id] || order.verification)?.checked_at">核验时间 {{ formatDate((statuses[order.id] || order.verification).checked_at) }}</small>
           </span>
           <button v-if="overview.transaction_query" type="button" class="soft-button" :disabled="busy" @click="check(order)">查询状态</button>

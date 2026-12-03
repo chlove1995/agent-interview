@@ -76,6 +76,24 @@ class SignupInput(Credentials):
     avatar: str | None = Field(default=None, max_length=((MAX_AVATAR_BYTES + 2) // 3) * 4)
 
 
+class RecoveryCodeInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    password: str = Field(min_length=8, max_length=128)
+
+
+class ResetPasswordInput(Credentials):
+    recovery_code: str = Field(pattern=r'^[0-9a-fA-F]{32}$')
+
+
+def password_digest(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024).hex()
+
+
+class AvatarInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    avatar: str = Field(min_length=1, max_length=((MAX_AVATAR_BYTES + 2) // 3) * 4)
+
+
 def normalize_avatar(encoded):
     if encoded is None:
         return None
@@ -196,6 +214,12 @@ def create_app(settings=None, transport=None):
             user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
             image BYTEA NOT NULL
         )""")
+
+    with database() as db:
+        db.execute('''CREATE TABLE IF NOT EXISTS password_recovery (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            code_hash TEXT NOT NULL
+        )''')
 
     local_questions = read_data('questions')
     questions_by_id = {question['id']: question for question in local_questions}
@@ -325,24 +349,31 @@ def create_app(settings=None, transport=None):
     def username_key(value):
         return unicodedata.normalize('NFKC', value).casefold()
 
-    async def read_signup(request: Request):
-        throttle(request)
+    async def read_avatar_body(request, model, invalid_message):
         body = bytearray()
         async for chunk in request.stream():
             if len(body) + len(chunk) > MAX_SIGNUP_BYTES:
                 raise HTTPException(413, '头像文件太大')
             body.extend(chunk)
         try:
-            return SignupInput.model_validate_json(body)
+            return model.model_validate_json(body)
         except ValueError:
-            raise HTTPException(422, '请检查用户名、密码和头像格式') from None
+            raise HTTPException(422, invalid_message) from None
+
+    async def read_signup(request: Request):
+        throttle(request)
+        return await read_avatar_body(request, SignupInput, '请检查用户名、密码和头像格式')
+
+    async def read_avatar_update(request: Request):
+        current_session(request)
+        return await read_avatar_body(request, AvatarInput, '请选择有效的头像图片')
 
     @app.post('/api/auth/signup')
     def signup(request: Request, response: Response, credentials: SignupInput = Depends(read_signup)):
         avatar = normalize_avatar(credentials.avatar)
         user = {'id': str(uuid.uuid4()), 'username': credentials.username}
         salt = secrets.token_bytes(16)
-        digest = hashlib.scrypt(credentials.password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024).hex()
+        digest = password_digest(credentials.password, salt)
         with database() as db:
             result = db.execute(
                 'INSERT INTO users(id,username,username_key,password_hash,salt) VALUES(?,?,?,?,?) '
@@ -362,13 +393,70 @@ def create_app(settings=None, transport=None):
         with database() as db:
             row = db.execute('SELECT users.*, user_avatars.user_id AS avatar_owner FROM users LEFT JOIN user_avatars ON users.id=user_avatars.user_id WHERE username_key=?', (username_key(credentials.username),)).fetchone()
         salt = bytes.fromhex(row['salt']) if row else bytes(16)
-        digest = hashlib.scrypt(credentials.password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024).hex()
+        digest = password_digest(credentials.password, salt)
         if not row or not hmac.compare_digest(digest, row['password_hash']) or not row['is_active']:
             raise HTTPException(401, '用户名或密码错误')
         user = {'id': row['id'], 'username': row['username']}
         if row['avatar_owner']:
             user['avatar_url'] = '/api/auth/avatar'
         return {'user': establish_session(request, response, user)}
+
+    @app.post('/api/auth/recovery-code')
+    def create_recovery_code(body: RecoveryCodeInput, request: Request):
+        uid = current_session(request).user['id']
+        throttle(request)
+        with database() as db:
+            row = db.execute('SELECT password_hash,salt FROM users WHERE id=? AND is_active=1', (uid,)).fetchone()
+            if not row or not hmac.compare_digest(password_digest(body.password, bytes.fromhex(row['salt'])), row['password_hash']):
+                raise HTTPException(403, '当前密码不正确')
+            code = secrets.token_hex(16)
+            code_hash = hashlib.sha256(code.encode()).hexdigest()
+            result = db.execute(
+                'INSERT INTO password_recovery(user_id,code_hash) '
+                'SELECT id,? FROM users WHERE id=? AND password_hash=? AND is_active=1 '
+                'ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash RETURNING user_id',
+                (code_hash, uid, row['password_hash']),
+            ).fetchone()
+            if not result:
+                raise HTTPException(409, '账号状态已变化，请重新登录后再试')
+        return {'code': code}
+
+    @app.post('/api/auth/reset-password')
+    def reset_password(body: ResetPasswordInput, request: Request, response: Response):
+        throttle(request)
+        code_hash = hashlib.sha256(body.recovery_code.lower().encode()).hexdigest()
+        salt = secrets.token_bytes(16)
+        digest = password_digest(body.password, salt)
+        with database() as db:
+            redeemed = db.execute(
+                'DELETE FROM password_recovery WHERE code_hash=? AND user_id IN '
+                '(SELECT id FROM users WHERE username_key=? AND is_active=1) RETURNING user_id',
+                (code_hash, username_key(body.username)),
+            ).fetchone()
+            if not redeemed:
+                raise HTTPException(400, '用户名或恢复码无效')
+            uid = redeemed['user_id']
+            updated = db.execute(
+                'UPDATE users SET password_hash=?,salt=? WHERE id=? AND is_active=1 RETURNING id',
+                (digest, salt.hex(), uid),
+            ).fetchone()
+            if not updated:
+                raise HTTPException(400, '用户名或恢复码无效')
+        for sid, session in list(sessions.items()):
+            if session.user['id'] == uid:
+                sessions.pop(sid, None)
+        response.delete_cookie(COOKIE, path='/')
+        return {'message': '密码已重置，请使用新密码登录'}
+
+    @app.put('/api/auth/avatar')
+    def update_avatar(request: Request, update: AvatarInput = Depends(read_avatar_update)):
+        user = current_session(request).user
+        avatar = normalize_avatar(update.avatar)
+        with database() as db:
+            db.execute('INSERT INTO user_avatars(user_id,image) VALUES(?,?) '
+                       'ON CONFLICT(user_id) DO UPDATE SET image=excluded.image', (user['id'], avatar))
+        user['avatar_url'] = f"/api/auth/avatar?v={hashlib.sha256(avatar).hexdigest()[:16]}"
+        return {'user': user}
 
     @app.get('/api/auth/avatar')
     def get_avatar(request: Request):

@@ -198,6 +198,22 @@ def test_signup_avatar_persists_and_is_private(tmp_path):
         assert response.json()['user']['avatar_url'] == avatar_url
         assert client.get(avatar_url).content == avatar.content
 
+        replacement = BytesIO()
+        Image.new('RGB', (128, 256), 'red').save(replacement, 'PNG')
+        changed = {'avatar': b64encode(replacement.getvalue()).decode()}
+        assert client.put(avatar_url, headers=WRITE, json={'avatar': 'PGh0bWw+'}).status_code == 422
+        assert client.get(avatar_url).content == avatar.content
+        assert client.put(avatar_url, headers=WRITE, json={**changed, 'user_id': 'Bob'}).status_code == 422
+        updated = client.put(avatar_url, headers=WRITE, json=changed)
+        assert updated.status_code == 200
+        assert client.get('/api/session').json()['user']['avatar_url'] == updated.json()['user']['avatar_url']
+        new_image = client.get(updated.json()['user']['avatar_url']).content
+        assert new_image != avatar.content
+        assert client.post('/api/auth/logout', headers=WRITE).status_code == 204
+        assert client.put(avatar_url, headers=WRITE, json=changed).status_code == 401
+        assert client.post('/api/auth/login', headers=WRITE, json=credentials).status_code == 200
+        assert client.get(avatar_url).content == new_image
+
 
 def test_alipay_checkout_link_formats():
     from backend.billing import checkout_link
@@ -207,3 +223,75 @@ def test_alipay_checkout_link_formats():
     assert not checkout_link('alipays://platformapi/otherapp')
     assert not checkout_link('https://mobilecodec.alipay.com.example.com')
     assert not checkout_link('javascript:alert(1)')
+
+
+def test_expired_checkout_keeps_order_and_requires_new_action(tmp_path, monkeypatch):
+    import uuid
+    from fastapi import HTTPException
+    from backend.billing import Billing
+
+    purchase_ids = []
+
+    async def provider(self, operation, **data):
+        if operation == 'product':
+            return {'capability_status': 'ENABLED', 'billing_mode': 'QUANTITY', 'quota_unit': 'COUNT',
+                    'charging_options': [{'sku_id': 'count-100', 'quota_unit': 'COUNT'}]}
+        if operation == 'capabilities':
+            return {'capabilities': {'transaction_query': True}}
+        if operation == 'transaction':
+            return {'status': 'PENDING', **data}
+        order_id = data['idempotencyKey']
+        if operation == 'purchase_entry':
+            return {'status': 'EXPIRED', 'user_id': data['userId'], 'idempotency_key': order_id}
+        assert operation == 'purchase'
+        purchase_ids.append(order_id)
+        if len(set(purchase_ids)) == 1:
+            raise HTTPException(503, 'Provider did not return an entry')
+        return {'status': 'READY', 'idempotency_key': order_id,
+                'purchase_url': 'alipays://platformapi/startapp?appId=123'}
+
+    monkeypatch.setattr(Billing, 'call', provider)
+    settings = Settings(database_path=str(tmp_path / 'purchase.sqlite3'), billing_enabled=True)
+    with TestClient(create_app(settings)) as client:
+        assert signup(client).status_code == 200
+        path = '/api/billing/purchase'
+        body = {'action': str(uuid.uuid4()), 'sku_id': 'count-100'}
+        assert client.post(path, headers=WRITE, json=body).status_code == 410
+        assert client.post(path, headers=WRITE, json=body).status_code == 410
+        assert purchase_ids[0] == purchase_ids[1]
+        status = client.get(f'{path}/{purchase_ids[0]}').json()
+        assert status['status'] == 'PENDING'
+        assert status['entry_expired'] is True
+        body['action'] = str(uuid.uuid4())
+        checkout = client.post(path, headers=WRITE, json=body)
+        assert checkout.status_code == 200
+        assert checkout.json()['id'] != purchase_ids[0]
+
+
+def test_password_recovery_rotates_and_redeems_once(tmp_path):
+    settings = Settings(database_path=str(tmp_path / 'recovery.sqlite3'))
+    recovery = '/api/auth/recovery-code'
+    reset = '/api/auth/reset-password'
+    old_password = 'test-password-123'
+    with TestClient(create_app(settings)) as client:
+        assert client.post(recovery, headers=WRITE, json={'password': old_password}).status_code == 401
+        assert signup(client).status_code == 200
+        assert client.post(recovery, headers=WRITE, json={'password': 'wrong-password'}).status_code == 403
+        old_code = client.post(recovery, headers=WRITE, json={'password': old_password}).json()['code']
+        code = client.post(recovery, headers=WRITE, json={'password': old_password}).json()['code']
+        with sqlite3.connect(settings.database_path) as db:
+            stored = db.execute('SELECT code_hash FROM password_recovery').fetchone()[0]
+            assert code != stored and len(stored) == 64
+    app = create_app(settings)
+    with TestClient(app) as current, TestClient(app) as recovery_client:
+        credentials = {'username': 'ALICE', 'password': old_password}
+        assert current.post('/api/auth/login', headers=WRITE, json=credentials).status_code == 200
+        body = {'username': 'ALICE', 'password': 'new-test-password-456', 'recovery_code': old_code}
+        assert recovery_client.post(reset, headers=WRITE, json=body).status_code == 400
+        body['recovery_code'] = code
+        assert recovery_client.post(reset, headers=WRITE, json=body).status_code == 200
+        assert current.get('/api/session').json()['user'] is None
+        assert recovery_client.post(reset, headers=WRITE, json=body).status_code == 400
+        assert current.post('/api/auth/login', headers=WRITE, json=credentials).status_code == 401
+        credentials['password'] = body['password']
+        assert current.post('/api/auth/login', headers=WRITE, json=credentials).status_code == 200
