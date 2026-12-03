@@ -96,7 +96,8 @@ onMounted(load)
           <span><strong>{{ plan.display_name }}</strong><small>{{ plan.quota_amount }} 次 · {{ plan.currency === 'CNY' ? '¥' : plan.currency + ' ' }}{{ plan.price }}</small></span>
           <button type="button" class="soft-button" :disabled="busy" @click="buy(plan)">获取购买入口</button>
         </div>
-        <a v-if="checkout" class="primary-button" :href="checkout.purchase_url" target="_blank" rel="noopener noreferrer">前往支付宝购买</a>
+        <a v-if="checkout" class="primary-button" :href="checkout.purchase_url" target="_blank" rel="noopener noreferrer">打开支付宝 App</a>
+        <a v-if="checkout?.browser_url" class="soft-button" :href="checkout.browser_url" target="_blank" rel="noopener noreferrer">在浏览器打开支付宝购买页</a>
       </section>
       <section v-if="overview?.purchases.length" class="term-directory">
         <div class="terms-toolbar"><h2>购买记录</h2></div>

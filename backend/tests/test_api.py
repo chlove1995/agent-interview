@@ -167,3 +167,43 @@ def test_paid_feedback_recovers_after_lost_consumption_response(tmp_path, monkey
         assert client.get('/api/billing').json()['totals'] == {'calls': 1, 'input_tokens': 20, 'output_tokens': 10}
         assert signup(client, 'Bobby').status_code == 200
         assert client.get('/api/billing').json()['usage'] == []
+
+
+def test_signup_avatar_persists_and_is_private(tmp_path):
+    from base64 import b64encode
+    from io import BytesIO
+    from PIL import Image
+
+    source = BytesIO()
+    Image.new('RGB', (256, 128), 'blue').save(source, 'PNG')
+    settings = Settings(database_path=str(tmp_path / 'avatars.sqlite3'))
+    with TestClient(create_app(settings)) as client:
+        credentials = {'username': 'Alice', 'password': 'test-password-123'}
+        response = client.post('/api/auth/signup', headers=WRITE, json={
+            **credentials, 'avatar': b64encode(source.getvalue()).decode(),
+        })
+        avatar_url = response.json()['user']['avatar_url']
+        assert response.status_code == 200
+        avatar = client.get(avatar_url)
+        assert avatar.headers['content-type'] == 'image/jpeg'
+        assert Image.open(BytesIO(avatar.content)).size == (192, 192)
+    with TestClient(create_app(settings)) as client:
+        assert client.get(avatar_url).status_code == 401
+        assert client.post('/api/auth/signup', headers=WRITE, json={
+            'username': 'Bob', 'password': 'test-password-123', 'avatar': 'PGh0bWw+',
+        }).status_code == 422
+        assert signup(client, 'Bob').status_code == 200
+        assert client.get(avatar_url).status_code == 404
+        response = client.post('/api/auth/login', headers=WRITE, json=credentials)
+        assert response.json()['user']['avatar_url'] == avatar_url
+        assert client.get(avatar_url).content == avatar.content
+
+
+def test_alipay_checkout_link_formats():
+    from backend.billing import checkout_link
+
+    assert checkout_link('alipays://platformapi/startapp?appId=123')
+    assert checkout_link('https://mobilecodec.alipay.com/example', native=False)
+    assert not checkout_link('alipays://platformapi/otherapp')
+    assert not checkout_link('https://mobilecodec.alipay.com.example.com')
+    assert not checkout_link('javascript:alert(1)')

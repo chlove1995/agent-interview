@@ -24,6 +24,21 @@ SCHEMA = (
 )
 
 
+def checkout_link(value, *, native=True):
+    if not isinstance(value, str) or any(char.isspace() for char in value):
+        return False
+    try:
+        url = urlsplit(value)
+        if url.username or url.password:
+            return False
+        if url.scheme == 'https':
+            host = url.hostname or ''
+            return url.port in (None, 443) and (host == 'alipay.com' or host.endswith('.alipay.com'))
+        return native and url.scheme == 'alipays' and url.netloc == 'platformapi' and url.path == '/startapp'
+    except ValueError:
+        return False
+
+
 class PurchaseInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     action: uuid.UUID
@@ -162,10 +177,12 @@ class Billing:
             operation = self.reserve(uid, 'purchase', body.action.hex, body.sku_id)
             response = await self.call('purchase', userId=uid, idempotencyKey=operation['id'], skuId=operation['target'])
             url = response.get('purchase_url')
+            qr_link = response.get('purchase_qr_code')
             if (response.get('status') != 'READY' or response.get('idempotency_key') != operation['id']
-                    or not isinstance(url, str) or urlsplit(url).scheme != 'https' or not urlsplit(url).hostname):
+                    or not checkout_link(url)):
                 raise HTTPException(503, '购次数入口尚未确认，请重试原操作')
-            return {'id': operation['id'], 'purchase_url': url}
+            return {'id': operation['id'], 'purchase_url': url,
+                    'browser_url': qr_link if checkout_link(qr_link, native=False) else None}
 
         @routes.get('/purchase/{purchase_id}')
         async def purchase_status(purchase_id: str, request: Request):

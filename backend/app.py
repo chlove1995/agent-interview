@@ -1,4 +1,6 @@
 """Username accounts and private records in PostgreSQL or local SQLite; public questions in Supabase."""
+import base64
+import binascii
 import sqlite3
 import hashlib
 import hmac
@@ -13,14 +15,16 @@ import time
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from typing import Annotated
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Path as PathParam, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Path as PathParam, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field
 from backend.billing import Billing
 from backend.question_import import model_key, router as import_router
@@ -62,6 +66,32 @@ class Credentials(BaseModel):
     model_config = ConfigDict(extra='forbid')
     username: str = Field(min_length=3, max_length=32, pattern=r'^[a-zA-Z0-9_\u4e00-\u9fff]+$')
     password: str = Field(min_length=8, max_length=128)
+
+
+MAX_AVATAR_BYTES = 2 * 1024 * 1024
+MAX_SIGNUP_BYTES = ((MAX_AVATAR_BYTES + 2) // 3) * 4 + 4096
+
+
+class SignupInput(Credentials):
+    avatar: str | None = Field(default=None, max_length=((MAX_AVATAR_BYTES + 2) // 3) * 4)
+
+
+def normalize_avatar(encoded):
+    if encoded is None:
+        return None
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+        if len(raw) > MAX_AVATAR_BYTES:
+            raise ValueError
+        with Image.open(BytesIO(raw), formats=['JPEG', 'PNG', 'WEBP']) as image:
+            if image.width * image.height > 8_000_000 or getattr(image, 'n_frames', 1) != 1:
+                raise ValueError
+            square = ImageOps.fit(ImageOps.exif_transpose(image).convert('RGB'), (192, 192))
+            output = BytesIO()
+            square.save(output, format='JPEG', quality=85)
+            return output.getvalue()
+    except (ValueError, OSError, binascii.Error, Image.DecompressionBombError):
+        raise HTTPException(422, '请选择 2 MB 以内、800 万像素以内的 JPG、PNG 或 WebP 静态图片') from None
 
 
 class NoteInput(BaseModel):
@@ -161,6 +191,12 @@ def create_app(settings=None, transport=None):
         sessions.clear()
 
     app = FastAPI(title='Agent Interview Bank', version='1.0.0', lifespan=lifespan)
+    with database() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS user_avatars (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            image BYTEA NOT NULL
+        )""")
+
     local_questions = read_data('questions')
     questions_by_id = {question['id']: question for question in local_questions}
     local_answers = {question['id']: question for question in local_questions if question.get('answer_revision')}
@@ -289,9 +325,21 @@ def create_app(settings=None, transport=None):
     def username_key(value):
         return unicodedata.normalize('NFKC', value).casefold()
 
-    @app.post('/api/auth/signup')
-    def signup(credentials: Credentials, request: Request, response: Response):
+    async def read_signup(request: Request):
         throttle(request)
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > MAX_SIGNUP_BYTES:
+                raise HTTPException(413, '头像文件太大')
+            body.extend(chunk)
+        try:
+            return SignupInput.model_validate_json(body)
+        except ValueError:
+            raise HTTPException(422, '请检查用户名、密码和头像格式') from None
+
+    @app.post('/api/auth/signup')
+    def signup(request: Request, response: Response, credentials: SignupInput = Depends(read_signup)):
+        avatar = normalize_avatar(credentials.avatar)
         user = {'id': str(uuid.uuid4()), 'username': credentials.username}
         salt = secrets.token_bytes(16)
         digest = hashlib.scrypt(credentials.password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024).hex()
@@ -301,21 +349,35 @@ def create_app(settings=None, transport=None):
                 'ON CONFLICT(username_key) DO NOTHING RETURNING id',
                 (user['id'], user['username'], username_key(user['username']), digest, salt.hex()),
             ).fetchone()
-        if result is None:
-            raise HTTPException(409, '用户名已被使用，请选择其他用户名')
+            if result is None:
+                raise HTTPException(409, '用户名已被使用，请选择其他用户名')
+            if avatar:
+                db.execute('INSERT INTO user_avatars(user_id,image) VALUES(?,?)', (user['id'], avatar))
+                user['avatar_url'] = '/api/auth/avatar'
         return {'user': establish_session(request, response, user), 'message': '注册成功，已自动登录'}
 
     @app.post('/api/auth/login')
     def login(credentials: Credentials, request: Request, response: Response):
         throttle(request)
         with database() as db:
-            row = db.execute('SELECT * FROM users WHERE username_key=?', (username_key(credentials.username),)).fetchone()
+            row = db.execute('SELECT users.*, user_avatars.user_id AS avatar_owner FROM users LEFT JOIN user_avatars ON users.id=user_avatars.user_id WHERE username_key=?', (username_key(credentials.username),)).fetchone()
         salt = bytes.fromhex(row['salt']) if row else bytes(16)
         digest = hashlib.scrypt(credentials.password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024*1024).hex()
         if not row or not hmac.compare_digest(digest, row['password_hash']) or not row['is_active']:
             raise HTTPException(401, '用户名或密码错误')
         user = {'id': row['id'], 'username': row['username']}
+        if row['avatar_owner']:
+            user['avatar_url'] = '/api/auth/avatar'
         return {'user': establish_session(request, response, user)}
+
+    @app.get('/api/auth/avatar')
+    def get_avatar(request: Request):
+        uid = current_session(request).user['id']
+        with database() as db:
+            row = db.execute('SELECT image FROM user_avatars WHERE user_id=?', (uid,)).fetchone()
+        if not row:
+            raise HTTPException(404, '未设置头像')
+        return Response(bytes(row['image']), media_type='image/jpeg')
 
     @app.post('/api/auth/logout', status_code=204)
     def logout(request: Request):

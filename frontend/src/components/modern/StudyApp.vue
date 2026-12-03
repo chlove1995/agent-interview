@@ -53,7 +53,7 @@ watch([() => props.loading, () => props.user?.id], async () => {
   if (props.loading) return
   restoring.value = true
   try { savedId.value = localStorage.getItem(memoryKey.value) || '' } catch { savedId.value = '' }
-  if (savedId.value && fullBank.value.some(q => q.id === savedId.value)) await selectQuestion(savedId.value)
+  if (tab.value === 'study' && savedId.value && fullBank.value.some(q => q.id === savedId.value)) await selectQuestion(savedId.value)
   else { index.value = 0; await nextTick(); restoring.value = false; rememberCurrent() }
 }, { immediate: true })
 function rememberCurrent() {
@@ -75,7 +75,7 @@ const mastered = computed(() => Object.values(props.done).filter(Boolean).length
 const position = computed(() => studyQuestions.value.length ? index.value + 1 : 0)
 const percent = computed(() => studyQuestions.value.length ? (index.value + 1) / studyQuestions.value.length * 100 : 0)
 // const pageTitle = 'Agent面试'
-const pageTitle = computed(() => tab.value === 'terms' ? '\u4e13\u4e1a\u540d\u79f0' : tabs.find(t => t[0] === tab.value)[1])
+const pageTitle = computed(() => tab.value === 'terms' ? '\u4e13\u4e1a\u540d\u79f0' : tab.value === 'account' ? (props.user ? '账号管理' : '登录与注册') : tabs.find(t => t[0] === tab.value)?.[1])
 const subtitle = computed(() => ({
   guide: '题目目录 · 点击定位',
   library: '知识分类 · 按主题练习',
@@ -134,8 +134,10 @@ function turn(delta) {
 }
 function switchTab(value) { tab.value = value; window.scrollTo({ top: 0 }) }
 const loginForm = ref(null)
+const accountSource = ref('profile')
 async function goToLogin() {
-  switchTab('profile')
+  if (tab.value !== 'account') accountSource.value = tab.value
+  switchTab('account')
   await nextTick()
   loginForm.value?.focusLogin()
 }
@@ -166,8 +168,8 @@ function resetSearch() {
     </header>
 
     <main class="modern-main">
-      <div v-if="loading" class="loading-card" role="status"><span class="loading-orbit"></span>正在载入你的面试题库…</div>
-      <div v-else-if="error" class="empty-card" role="alert"><h2>题库暂时没有连接上</h2><p>{{ error }}</p><button class="primary-button" @click="emit('retry')">重新加载</button></div>
+      <div v-if="loading && tab !== 'account'" class="loading-card" role="status"><span class="loading-orbit"></span>正在载入你的面试题库…</div>
+      <div v-else-if="error && tab !== 'account'" class="empty-card" role="alert"><h2>题库暂时没有连接上</h2><p>{{ error }}</p><button class="primary-button" @click="emit('retry')">重新加载</button></div>
       <template v-else-if="tab === 'study'">
         <div class="hero-search"><label class="search-field"><AppIcon name="search" :size="22" /><input v-model="filters.kw" type="search" aria-label="搜索题目、公司、关键词" placeholder="搜索题目、公司、关键词"></label><button ref="filterTrigger" class="filter-button" :class="{ selected: filtersOpen }" :aria-expanded="filtersOpen" aria-controls="modern-filters" @click="filtersOpen = !filtersOpen"><AppIcon name="filter" :size="21" /><span>筛选</span><i v-if="hasFilters" class="filter-dot"></i></button></div>
         <section v-if="filtersOpen" id="modern-filters" class="filter-sheet" aria-labelledby="filter-heading" @keydown.esc.stop="closeFilters">
@@ -226,14 +228,19 @@ function resetSearch() {
           </button>
         </div>
       </section>
-      <section v-else class="modern-profile"><section class="profile-intro">
-          <span class="avatar-orb" aria-hidden="true"><AppIcon name="user" :size="25" /></span>
-          <div class="profile-identity">
-            <h2>{{ user?.username || '个人账号' }}</h2>
-            <p>{{ user ? '私人备注仅本人可见' : '登录后可保存私人备注' }}</p>
-          </div>
-          <AuthPanel v-if="user" compact :user="user" :configured="true" @session="emit('session', $event)" />
-        </section><div class="profile-stats"><div><strong>{{ fullBank.length }}</strong><span>题库总量</span></div><div><strong>{{ mastered }}</strong><span>已掌握</span></div><button @click="quickFilter('favorites')"><strong>{{ favoriteCount }}</strong><span>我的收藏</span></button></div><AuthPanel v-if="!user" ref="loginForm" :user="user" :configured="true" @session="emit('session', $event)" /><section class="settings-card terms-profile-entry"><button type="button" @click="switchTab('usage')"><AppIcon name="spark" :size="21" /><span>AI 用量与购买<small>查看点评次数和调用记录</small></span><AppIcon name="right" :size="16" /></button></section><section class="settings-card terms-profile-entry"><button type="button" @click="switchTab('history')"><AppIcon name="history" :size="21" /><span>答题历史<small>按日期回看答过的题</small></span><AppIcon name="right" :size="16" /></button></section><section class="settings-card terms-profile-entry"><button @click="openTerm()"><AppIcon name="book" :size="21" /><span>专业名称 · 英文朗读<small>&#26597;&#30475;&#20840;&#37096;&#33521;&#25991; &#183; &#26391;&#35835;&#19982;&#22797;&#21046;</small></span><AppIcon name="right" :size="16" /></button></section><section class="settings-card"><h2>学习设置</h2><button @click="emit('theme', theme === 'dark' ? 'light' : 'dark')"><AppIcon name="moon" :size="21" /><span>{{ theme === 'dark' ? '切换日间模式' : '切换夜间模式' }}</span><AppIcon name="right" :size="16" /></button><button @click="emit('download')"><AppIcon name="file" :size="21" /><span>导出题库 Markdown</span><AppIcon name="right" :size="16" /></button><p>阅读位置、收藏和掌握状态保存在当前浏览器。私人备注仅本人可见。</p></section><p v-if="warning" class="connection-note">{{ warning }}</p></section>
+      <section v-else-if="tab === 'account'" class="modern-profile account-page">
+        <button type="button" class="soft-button" @click="switchTab(accountSource)">返回</button>
+        <div v-if="user" class="profile-intro">
+          <span class="avatar-orb"><img v-if="user.avatar_url" :src="user.avatar_url" alt="个人头像"><AppIcon v-else name="user" :size="25" /></span>
+          <strong>{{ user.username }}</strong>
+        </div>
+        <AuthPanel ref="loginForm" :user="user" :compact="Boolean(user)" :configured="true" @session="emit('session', $event)" />
+      </section>
+      <section v-else class="modern-profile">
+        <section class="settings-card terms-profile-entry">
+          <button type="button" @click="goToLogin"><AppIcon name="user" :size="21" /><span>{{ user ? '账号管理' : '登录 / 注册' }}</span><AppIcon name="right" :size="16" /></button>
+        </section>
+        <div class="profile-stats"><div><strong>{{ fullBank.length }}</strong><span>题库总量</span></div><div><strong>{{ mastered }}</strong><span>已掌握</span></div><button @click="quickFilter('favorites')"><strong>{{ favoriteCount }}</strong><span>我的收藏</span></button></div><section class="settings-card terms-profile-entry"><button type="button" @click="switchTab('usage')"><AppIcon name="spark" :size="21" /><span>AI 用量与购买<small>查看点评次数和调用记录</small></span><AppIcon name="right" :size="16" /></button></section><section class="settings-card terms-profile-entry"><button type="button" @click="switchTab('history')"><AppIcon name="history" :size="21" /><span>答题历史<small>按日期回看答过的题</small></span><AppIcon name="right" :size="16" /></button></section><section class="settings-card terms-profile-entry"><button @click="openTerm()"><AppIcon name="book" :size="21" /><span>专业名称 · 英文朗读<small>&#26597;&#30475;&#20840;&#37096;&#33521;&#25991; &#183; &#26391;&#35835;&#19982;&#22797;&#21046;</small></span><AppIcon name="right" :size="16" /></button></section><section class="settings-card"><h2>学习设置</h2><button @click="emit('theme', theme === 'dark' ? 'light' : 'dark')"><AppIcon name="moon" :size="21" /><span>{{ theme === 'dark' ? '切换日间模式' : '切换夜间模式' }}</span><AppIcon name="right" :size="16" /></button><button @click="emit('download')"><AppIcon name="file" :size="21" /><span>导出题库 Markdown</span><AppIcon name="right" :size="16" /></button><p>阅读位置、收藏和掌握状态保存在当前浏览器。私人备注仅本人可见。</p></section><p v-if="warning" class="connection-note">{{ warning }}</p></section>
     </main>
     <div class="app-dock">
       <nav v-if="tab === 'study'" class="study-controls" aria-label="切换题目"><button class="previous-control" :disabled="index === 0 || !studyQuestions.length" @click="turn(-1)"><AppIcon name="left" :size="18" />上一题</button><button class="mastered-control" :class="{ selected: current && done[current.id] }" :aria-pressed="!!(current && done[current.id])" :disabled="!current" @click="current && emit('mark', current.id)"><AppIcon name="check" :size="21" />{{ current && done[current.id] ? '已掌握' : '标记掌握' }}</button><button class="next-control" :disabled="index >= studyQuestions.length - 1" @click="turn(1)">下一题<AppIcon name="right" :size="20" /></button></nav>
