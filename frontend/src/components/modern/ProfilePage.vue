@@ -9,7 +9,8 @@ defineProps({ user: Object, total: Number, mastered: Number, favorites: Number, 
 const emit = defineEmits(['account', 'favorites', 'navigate', 'terms', 'theme', 'download'])
 const copyStatus = ref('')
 const entries = [
-  { icon: 'share', tone: 'violet', label: 'AI 用量与购买', detail: '查看点评次数和调用记录', page: 'usage' },
+  { icon: 'share', tone: 'violet', label: 'AI 用量与购买', detail: '查看点评额度与购买记录', page: 'usage' },
+  { icon: 'history', tone: 'blue', label: 'AI 调用记录', detail: '查看调用次数与 Token 用量', page: 'usage-history' },
   { icon: 'clock', tone: 'amber', label: '答题历史', detail: '按日期查看做过的题目', page: 'history' },
   { icon: 'book', tone: 'blue', label: '专业名称 · 英文朗读', detail: '查看术语、朗读与复制', page: 'terms' },
 ]

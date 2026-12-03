@@ -11,6 +11,7 @@ __pycache__/
 !.env.example
 *.log
 output/
+backend/certs/
 .workbuddy/
 .npm-cache/
 pytest-cache-files-*/

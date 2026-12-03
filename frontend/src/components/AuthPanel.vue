@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { api } from '../api.js'
 import { readAvatar } from '../avatar.js'
+import StatusTip from './StatusTip.vue'
 import AppIcon from './modern/AppIcon.vue'
 
 const props = defineProps({ user: { type: Object, default: null }, configured: Boolean, compact: Boolean })
@@ -12,6 +13,7 @@ const usernameInput = ref(null)
 const registering = ref(false)
 const resetting = ref(false)
 const recoveryCode = ref('')
+const messageTone = ref('error')
 const avatar = ref('')
 const avatarInput = ref(null)
 const readingAvatar = ref(false)
@@ -25,6 +27,7 @@ async function selectAvatar(event) {
   try {
     avatar.value = await readAvatar(file)
   } catch (error) {
+    messageTone.value = 'warning'
     message.value = error.message
     event.target.value = ''
   } finally {
@@ -50,9 +53,13 @@ async function authenticate(action) {
     const data = await api(`/auth/${action}`, { method: 'POST', body: JSON.stringify(credentials) })
     if (data.user) emit('session', data.user)
     if (action === 'reset-password') { resetting.value = false; recoveryCode.value = '' }
+    messageTone.value = 'success'
     message.value = data.message || '登录成功'
     password.value = ''
-  } catch (error) { message.value = error.message }
+  } catch (error) {
+    messageTone.value = error.status === 429 ? 'warning' : 'error'
+    message.value = error.message
+  }
   finally { busy.value = false }
 }
 async function logout() {
@@ -60,8 +67,12 @@ async function logout() {
   try {
     await api('/auth/logout', { method: 'POST' })
     emit('session', null)
+    messageTone.value = 'success'
     message.value = '已退出登录'
-  } catch (error) { message.value = '退出失败，请重试：' + error.message }
+  } catch (error) {
+    messageTone.value = 'error'
+    message.value = '退出失败，请重试：' + error.message
+  }
   finally { busy.value = false }
 }
 </script>
@@ -105,7 +116,8 @@ async function logout() {
     </form>
     <p v-if="resetting" class="account-hint">请使用此前在账号管理中保存的恢复码。恢复码使用一次后失效。</p>
     <p v-else-if="!user" class="account-hint">用户名为 3–32 位字母、数字、下划线或中文；密码至少 8 位。注册后自动登录，无需邮箱或验证码。</p>
-    <p v-if="!compact || message" class="account-hint" :class="{ 'account-default-hint': !message }" role="status">{{ message || '登录后可保存私人备注；刷新页面保留登录，服务重启后需重新登录。旧邮箱账号请重新注册用户名。' }}</p>
+    <StatusTip v-if="message" :tone="messageTone">{{ message }}</StatusTip>
+    <p v-else-if="!compact" class="account-hint account-default-hint">登录后可保存私人备注；刷新页面保留登录，服务重启后需重新登录。旧邮箱账号请重新注册用户名。</p>
   </section>
 </template>
 

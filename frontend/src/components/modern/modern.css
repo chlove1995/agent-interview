@@ -266,7 +266,7 @@ html[data-theme=dark] .feedback-score-low{color:#f1a4b6}
 @keyframes feedback-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.feedback-stage-spinner{animation:none}}
 
-.billing-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--rule);font-size:13px}.billing-row small{display:block;color:var(--ink2);margin-top:4px}.billing-row button{flex-shrink:0}
+.billing-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--rule);font-size:13px}.billing-row small{display:block;color:var(--ink2);margin-top:4px}.billing-row button{flex-shrink:0}.billing-buy-actions{display:flex;gap:8px;flex-shrink:0}.billing-buy-actions .wx-buy{color:#07c160;border-color:#b7ebc9;background:#eafaf0}
 
 .account-page { display: grid; gap: 1rem; }
 .account-page .account-back { display: inline-flex; align-items: center; justify-self: start; gap: .3rem; min-height: 44px; padding: 0 .5rem; border: 0; border-radius: 10px; color: var(--blue); background: transparent; font: inherit; }
@@ -288,3 +288,7 @@ html[data-theme=dark] .feedback-score-low{color:#f1a4b6}
 .account-avatar { grid-column: 1 / -1; display: grid; gap: .5rem; }
 .account-avatar img, .avatar-orb img { width: 56px; height: 56px; object-fit: cover; border-radius: 16px; }
 .account-avatar input { max-width: 100%; }
+
+.terms-toolbar .billing-refresh { margin-inline-start: auto; width: 44px; min-height: 44px; padding: 0; display: grid; place-items: center; flex-shrink: 0; }
+.billing-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
+.van-toast[role='dialog'] { z-index: 3000; }

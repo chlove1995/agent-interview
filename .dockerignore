@@ -5,6 +5,7 @@
 **/node_modules
 frontend/dist
 backend/storage
+backend/certs
 **/__pycache__
 **/.pytest_cache
 .npm-cache

@@ -3,6 +3,7 @@ import ProfilePage from './ProfilePage.vue'
 import TermsPage from './TermsPage.vue'
 import AnswerHistory from './AnswerHistory.vue'
 import AiUsage from './AiUsage.vue'
+import AiUsageHistory from './AiUsageHistory.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import AuthPanel from '../AuthPanel.vue'
 import AccountProfile from './AccountProfile.vue'
@@ -163,11 +164,11 @@ function resetSearch() {
 
 <template>
   <div class="modern-app" :class="{ 'is-studying': tab === 'study', 'is-account': tab === 'account', 'is-profile': tab === 'profile' }">
-    <header v-if="tab !== 'terms' && tab !== 'history' && tab !== 'usage'" class="app-hero" :class="{ 'hero-small': tab !== 'study' }">
+    <header v-if="tab !== 'terms' && tab !== 'history' && tab !== 'usage' && tab !== 'usage-history'" class="app-hero" :class="{ 'hero-small': tab !== 'study' }">
       <div class="hero-inner">
         <button v-if="tab === 'account'" type="button" class="account-hero-back" aria-label="返回" @click="switchTab(accountSource)"><AppIcon name="left" :size="24" /></button>
         <div class="hero-copy"><div class="hero-eyebrow"><AppIcon name="spark" :size="16" /> YOUR NEXT CHAPTER</div><h1>{{ pageTitle }}</h1><p>{{ tab === 'study' ? 'AI 智能体 · 面试刷题 · 系统学习' : subtitle }}</p></div>
-        <RobotMascot v-if="tab === 'study' || tab === 'profile' || tab === 'account'" />
+        <RobotMascot v-if="['study', 'profile', 'account', 'guide', 'library'].includes(tab)" />
         <!-- <button class="hero-profile" aria-label="前往我的账号" @click="switchTab('profile')"><AppIcon name="user" :size="21" /><span>{{ user?.username || '登录' }}</span></button> -->
       </div>
     </header>
@@ -185,6 +186,9 @@ function resetSearch() {
           </div>
           <div class="filter-grid">
             <label>知识分类<select v-model="filters.cat"><option value="all">全部题目</option><option v-for="c in categories" :key="c.k" :value="c.k">{{ c.n }}</option></select></label>
+            <label v-if="user && fullBank.some(q => q.src === 'private')">题目来源<select v-model="filters.src">
+              <option value="all">全部来源</option><option value="private">个人题库</option><option value="local">面试真题</option>
+            </select></label>
             <label>顺序与进度<select v-model="filters.sort"><option value="default">默认顺序</option><option value="freq">出现频次</option><option value="todo">只看未掌握</option></select></label>
           </div>
           <fieldset class="filter-tags">
@@ -207,7 +211,7 @@ function resetSearch() {
           </div>
         </section>
         <nav class="quick-categories" aria-label="快捷分类"><button v-for="item in quickLinks" :key="item.key" :aria-pressed="selectedShortcut === item.key" @click="quickFilter(item.key)"><img class="quick-icon" :src="item.icon" alt="" width="144" height="144"><span>{{ item.title }}</span></button></nav>
-        <div v-if="filters.kw || filters.cat !== 'all' || onlyFavorites || filters.tags.length || filters.src !== 'all'" class="study-context"><span>{{ onlyFavorites ? '我的收藏' : category }}<i></i>{{ studyQuestions.length }} 道题</span><button v-if="filters.kw || filters.cat !== 'all' || onlyFavorites || filters.tags.length || filters.src !== 'all'" @click="resetSearch">查看全部 <AppIcon name="right" :size="13" /></button><span v-else>每天进步一点点</span></div>
+        <div v-if="filters.kw || filters.cat !== 'all' || onlyFavorites || filters.tags.length || filters.src !== 'all'" class="study-context"><span>{{ onlyFavorites ? '我的收藏' : filters.src === 'private' ? '个人题库' : category }}<i></i>{{ studyQuestions.length }} 道题</span><button v-if="filters.kw || filters.cat !== 'all' || onlyFavorites || filters.tags.length || filters.src !== 'all'" @click="resetSearch">查看全部 <AppIcon name="right" :size="13" /></button><span v-else>每天进步一点点</span></div>
         <div class="reading-progress" role="progressbar" aria-label="当前题目进度" :aria-valuenow="position" :aria-valuemax="Math.max(1, studyQuestions.length)" aria-valuemin="0"><i :style="{ width: `${percent}%` }"></i></div>
         <Transition name="modern-page" mode="out-in">
           <QuestionCard v-if="current" :key="`${epoch}:${user?.id || 'guest'}:${current.id}`" :question="current" :number="position" :total="studyQuestions.length" :mastered="mastered" :favorite="!!favorites[current.id]" :done="!!done[current.id]" :user="user" :draft="drafts[current.id]" compact :panel="panel" @panel="panel = $event" @term="openTerm" @login="goToLogin" @billing="switchTab('usage')" @favorite="toggleFavorite" @mark="emit('mark', current.id)" @draft="emit('draft', current.id, $event)" />
@@ -215,10 +219,12 @@ function resetSearch() {
         </Transition>
       </template>
       <AiUsage v-else-if="tab === 'usage'" :key="user?.id || 'guest'" :user="user" @back="switchTab('profile')" @login="goToLogin" />
+      <AiUsageHistory v-else-if="tab === 'usage-history'" :key="user?.id || 'guest'" :user="user"
+        @back="switchTab('profile')" @login="goToLogin" />
       <AnswerHistory v-else-if="tab === 'history'" :key="user?.id || 'guest'" :questions="fullBank" :user="user" @back="switchTab('profile')" @login="goToLogin" @select-question="selectQuestion" />
       <TermsPage v-else-if="tab === 'terms'" :questions="fullBank" :selected="selectedTerm" :back-label="termSource === 'profile' ? '返回我的' : '返回问答'" @back="switchTab(termSource)" @select-question="selectQuestion" />
       <QuestionDirectory v-else-if="tab === 'guide'" :questions="fullBank" :current-id="savedId" @select="chooseDirectory" />
-      <QuestionImport v-else-if="tab === 'sources'" :key="user?.id || 'guest'" :user="user" :categories="categories" @imported="emit('imported')">
+      <QuestionImport v-else-if="tab === 'sources'" :key="user?.id || 'guest'" :user="user" :categories="categories" @imported="emit('imported', $event)">
         <template #login-action><button type="button" class="soft-button" @click="goToLogin">去登录<AppIcon name="right" :size="15" /></button></template>
       </QuestionImport>
       <section v-else-if="tab === 'library'" class="knowledge-library" aria-labelledby="library-title">

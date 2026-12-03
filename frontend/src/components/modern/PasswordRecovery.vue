@@ -1,4 +1,5 @@
 <script setup>
+import StatusTip from '../StatusTip.vue'
 import { ref } from 'vue'
 import { api } from '../../api.js'
 
@@ -45,7 +46,7 @@ function close() {
       <code class="recovery-code" aria-label="一次性恢复码">{{ code }}</code>
       <button type="button" class="soft-button" @click="close">已保存</button>
     </div>
-    <p v-if="message" role="alert">{{ message }}</p>
+    <StatusTip v-if="message">{{ message }}</StatusTip>
   </section>
 </template>
 

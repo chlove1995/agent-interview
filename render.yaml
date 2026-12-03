@@ -33,3 +33,19 @@ services:
         sync: false
       - key: opcpay_api_key
         sync: false
+      - key: WECHAT_MCHID
+        sync: false
+      - key: WECHAT_APPID
+        sync: false
+      - key: WECHAT_API_V3_KEY
+        sync: false
+      - key: WECHAT_SERIAL_NO
+        sync: false
+      - key: WECHAT_PRIVATE_KEY_CONTENT
+        sync: false
+      - key: WECHAT_PLATFORM_CERT_CONTENT
+        sync: false
+      - key: WECHAT_NOTIFY_URL
+        sync: false
+      - key: WECHAT_PLANS
+        sync: false

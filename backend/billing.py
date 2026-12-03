@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 logger = logging.getLogger(__name__)
@@ -140,18 +140,36 @@ class Billing:
             db.execute('UPDATE ai_usage SET status=?,input_tokens=?,output_tokens=? WHERE id=?',
                        (status, count('prompt_tokens'), count('completion_tokens'), usage_id))
 
+    def usage_totals(self, db, uid):
+        return dict(db.execute(
+            'SELECT count(*) AS calls, coalesce(sum(input_tokens),0) AS input_tokens, '
+            'coalesce(sum(output_tokens),0) AS output_tokens FROM ai_usage WHERE user_id=?', (uid,),
+        ).fetchone())
+
+    def usage_rows(self, db, uid, limit, offset=0):
+        return [dict(row) for row in db.execute(
+            'SELECT id,kind,model,status,input_tokens,output_tokens,created_at FROM ai_usage '
+            'WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?', (uid, limit, offset),
+        ).fetchall()]
+
     def router(self, current_session):
         routes = APIRouter(prefix='/api/billing')
 
+        @routes.get('/usage')
+        def usage_history(request: Request, page: int = Query(1, ge=1, le=1000000)):
+            uid = current_session(request).user['id']
+            page_size = 20
+            with self.database() as db:
+                totals = self.usage_totals(db, uid)
+                rows = self.usage_rows(db, uid, page_size + 1, (page - 1) * page_size)
+            return {'usage': rows[:page_size], 'totals': totals, 'has_more': len(rows) > page_size}
+
         @routes.get('')
-        async def overview(request: Request):
+        async def overview(request: Request, include_usage: bool = True):
             uid = current_session(request).user['id']
             with self.database() as db:
-                usage = db.execute('SELECT id,kind,model,status,input_tokens,output_tokens,created_at '
-                                   'FROM ai_usage WHERE user_id=? ORDER BY created_at DESC LIMIT 100', (uid,)).fetchall()
-                totals = db.execute('SELECT count(*) AS calls, coalesce(sum(input_tokens),0) AS input_tokens, '
-                                    'coalesce(sum(output_tokens),0) AS output_tokens FROM ai_usage WHERE user_id=?',
-                                    (uid,)).fetchone()
+                usage_data = {'usage': self.usage_rows(db, uid, 100),
+                              'totals': self.usage_totals(db, uid)} if include_usage else {}
                 purchases = db.execute("SELECT id,action,target,created_at,payload FROM billing_operations "
                                        "WHERE user_id=? AND kind='purchase' ORDER BY created_at DESC LIMIT 30", (uid,)).fetchall()
             purchase_history = []
@@ -159,8 +177,7 @@ class Billing:
                 entry = dict(row)
                 entry['verification'] = json.loads(entry.pop('payload') or 'null')
                 purchase_history.append(entry)
-            result = {'enabled': self.enabled, 'usage': [dict(row) for row in usage],
-                      'purchases': purchase_history, 'totals': dict(totals)}
+            result = {'enabled': self.enabled, 'purchases': purchase_history, **usage_data}
             if self.enabled:
                 try:
                     caps, product, access = await asyncio.gather(

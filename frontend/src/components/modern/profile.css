@@ -113,3 +113,9 @@
 .profile-switch::before { content: ''; display: block; width: 18px; height: 18px; border-radius: 50%; background: white; }
 [aria-checked='true'] > .profile-switch { background: var(--gradient); }
 [aria-checked='true'] > .profile-switch::before { transform: translateX(18px); }
+
+@media (max-width: 600px) {
+  .profile-page .profile-overview strong { font-size: 20px; }
+  .profile-page .profile-row strong { font-size: 14px; }
+  .profile-page .profile-settings h2 { font-size: 16px; }
+}

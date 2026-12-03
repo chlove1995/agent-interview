@@ -38,7 +38,7 @@ async function save() {
   try {
     result.value = await api(`/import/${draftId.value}/commit`, { method: 'POST', body: JSON.stringify({ entries: selected }) })
     message.value = `入库完成：新增 ${result.value.inserted} 道，跳过重复 ${result.value.skipped} 道。`
-    emit('imported')
+    emit('imported', status.value.visibility)
   } catch (error) { message.value = error.message }
   finally { busy.value = false }
 }
@@ -47,9 +47,10 @@ async function save() {
 <template>
   <section class="question-import">
     <h2>图片问答入库</h2>
-    <div v-if="!user"><p class="notice">图片入库需要登录题库管理账号。</p><slot name="login-action" /></div>
+    <div v-if="!user"><p class="notice">登录后可上传图片并导入题目。</p><slot name="login-action" /></div>
     <template v-else-if="status">
-      <p v-if="!status.model_configured || !status.write_configured" class="import-warning">配置尚未完成：{{ !status.model_configured ? '请配置视觉模型。' : '' }}{{ !status.write_configured ? '请配置数据库写入密钥。' : '' }}</p>
+      <p class="import-intro">{{ status.visibility === 'public' ? '公共题库 · 入库后所有用户可见' : '个人题库 · 入库后仅你可见' }}</p>
+      <p v-if="!status.model_configured || !status.write_configured" class="import-warning">配置尚未完成：{{ !status.model_configured ? '请配置视觉模型。' : '' }}{{ !status.write_configured ? '请配置公共题库写入密钥。' : '' }}</p>
       <label class="import-upload" :class="{ 'has-image': image, 'is-busy': busy }">
         <input class="upload-input" type="file" aria-label="选择面试题图片" accept="image/png,image/jpeg,image/webp" :disabled="busy" @change="selectImage">
         <img v-if="image" :src="image" class="import-preview" alt="待识别的面试题图片">
@@ -60,14 +61,14 @@ async function save() {
       </label>
       <button class="btn solid import-generate" :disabled="!image || busy || !status.model_configured" @click="recognize">{{ busy ? '正在识别…' : '识别并生成答案' }} <span v-if="!busy" aria-hidden="true">→</span></button>
       <section v-if="entries.length" class="import-review">
-        <h3>校对问答 · {{ entries.length }} 道</h3><p class="import-warning">AI 回答可能有误，未联网核验。请检查图片识别、事实和英文解释。确认入库后所有用户可见，私人备注仍独立隔离。</p>
+        <h3>校对问答 · {{ entries.length }} 道</h3><p class="import-warning">AI 回答可能有误，未联网核验。请检查图片识别、事实和英文解释。</p>
         <fieldset v-for="(entry, index) in entries" :key="index" :disabled="busy || !!result" class="import-entry">
           <legend><label><input v-model="entry.selected" type="checkbox">第 {{ index + 1 }} 题</label></legend>
           <label>题目<textarea v-model="entry.question" rows="3" minlength="5" maxlength="2000"></textarea></label>
           <label>分类<select v-model="entry.category"><option v-for="c in categories" :key="c.k" :value="c.k">{{ c.n }}</option></select></label>
           <label>参考回答<textarea v-model="entry.answer" rows="9" minlength="40" maxlength="12000"></textarea></label>
         </fieldset>
-        <label class="import-confirm"><input v-model="confirmed" type="checkbox" :disabled="!!result">我已校对选中的问答，并确认加入公共题库</label>
+        <label class="import-confirm"><input v-model="confirmed" type="checkbox" :disabled="!!result">我已校对选中的问答，并确认加入{{ status.visibility === 'public' ? '公共题库' : '个人题库' }}</label>
         <button class="btn solid" :disabled="busy || !confirmed || !!result || !status.write_configured" @click="save">确认写入数据库</button>
       </section>
     </template>

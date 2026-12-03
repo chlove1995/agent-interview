@@ -295,3 +295,24 @@ def test_password_recovery_rotates_and_redeems_once(tmp_path):
         assert current.post('/api/auth/login', headers=WRITE, json=credentials).status_code == 401
         credentials['password'] = body['password']
         assert current.post('/api/auth/login', headers=WRITE, json=credentials).status_code == 200
+
+
+def test_billing_usage_history_pages_only_current_user(tmp_path):
+    filename = str(tmp_path / 'usage.sqlite3')
+    with TestClient(create_app(Settings(database_path=filename))) as client:
+        assert client.get('/api/billing/usage').status_code == 401
+        uid = signup(client).json()['user']['id']
+        other = signup(client, 'Bobby').json()['user']['id']
+        with sqlite3.connect(filename) as db:
+            db.executemany(
+                'INSERT INTO ai_usage(id,user_id,kind,model,status) VALUES(?,?,?,?,?)',
+                [(f'usage-{i:02}', uid if i < 21 else other, 'feedback', 'test', 'completed') for i in range(22)],
+            )
+        assert client.get('/api/billing/usage').json()['totals']['calls'] == 1
+        client.post('/api/auth/login', headers=WRITE, json={'username': 'Alice', 'password': 'test-password-123'})
+        first = client.get('/api/billing/usage').json()
+        second = client.get('/api/billing/usage?page=2').json()
+        assert first['has_more'] and len(first['usage']) == 20
+        assert not second['has_more'] and [item['id'] for item in second['usage']] == ['usage-00']
+        assert first['totals']['calls'] == second['totals']['calls'] == 21
+        assert 'usage' not in client.get('/api/billing?include_usage=false').json()

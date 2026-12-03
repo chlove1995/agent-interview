@@ -9,7 +9,8 @@ import { api } from './api.js'
 import { exportMarkdown, filterQuestions, migrateDone } from './bank.js'
 import guide from './guide.html?raw'
 
-const questions = ref([]), categories = ref([]), sources = ref([])
+const publicQuestions = ref([]), privateQuestions = ref([]), categories = ref([]), sources = ref([])
+const questions = computed(() => [...publicQuestions.value, ...privateQuestions.value])
 const user = ref(null), configured = ref(false), loading = ref(true), error = ref(''), warning = ref(''), source = ref('local')
 const view = ref('bank'), page = ref(1), openIds = ref(new Set()), done = ref({}), drafts = ref({})
 const mobileFiltersOpen = ref(false)
@@ -39,9 +40,12 @@ function setSession(next) {
     return
   }
   accountEpoch.value++
+  privateQuestions.value = []
+  if (filters.src === 'private') filters.src = 'all'
   user.value = next
   drafts.value = {}
   loadProgress()
+  if (next) refreshPrivateQuestions()
 }
 function updateDraft(id, draft) { if (user.value && user.value.id === draft.owner) drafts.value[draft.questionId || id] = draft }
 const hasUnsaved = computed(() => Object.values(drafts.value).some(draft => draft.dirty))
@@ -80,7 +84,7 @@ function download() {
 let bankRequest = 0
 
 function applyBank(data) {
-  questions.value = data.questions
+  publicQuestions.value = data.questions
   categories.value = data.categories
   sources.value = data.sources
   source.value = data.source
@@ -91,7 +95,7 @@ function applyBank(data) {
 async function load() {
   const request = ++bankRequest
   const sessionEpoch = accountEpoch.value
-  loading.value = !questions.value.length
+  loading.value = !publicQuestions.value.length
   error.value = ''
 
   const health = api('/health').then(data => { configured.value = data.supabase_configured })
@@ -100,33 +104,52 @@ async function load() {
     if (data.user) setSession(data.user)
   })
   const local = api('/questions/local').then(data => {
-    if (request === bankRequest && !questions.value.length) {
+    if (request === bankRequest && !publicQuestions.value.length) {
       applyBank(data)
       loadProgress()
     }
   })
   const cloud = api('/questions').then(data => {
     if (request !== bankRequest) return
-    const firstBank = !questions.value.length
+    const firstBank = !publicQuestions.value.length
     if (firstBank || data.source === 'supabase') applyBank(data)
     else warning.value = data.warning || ''
     if (firstBank) loadProgress()
   })
   const [, result] = await Promise.allSettled([local, cloud, health, session])
   if (request !== bankRequest) return
-  if (!questions.value.length) {
+  if (!publicQuestions.value.length) {
     error.value = '题库加载失败，请确认 Python 后端正在运行，然后重试。'
   } else if (result.status === 'rejected') {
     warning.value = '云端题库暂时无法同步，正在使用已有题库。'
   }
   loading.value = false
 }
+let privateRequest = 0
+
+async function refreshPrivateQuestions() {
+  if (!user.value) return
+  const epoch = accountEpoch.value
+  const request = ++privateRequest
+  try {
+    const data = await api('/import/private-questions')
+    if (epoch === accountEpoch.value && request === privateRequest) privateQuestions.value = data.questions
+  } catch {
+    if (epoch === accountEpoch.value && request === privateRequest) warning.value = '个人题库暂时无法加载，请稍后重试。'
+  }
+}
+
+async function refreshImported(visibility) {
+  if (visibility === 'private') await refreshPrivateQuestions()
+  else await refreshQuestions()
+}
+
 async function refreshQuestions() {
   const request = ++bankRequest
   try {
     const data = await api('/questions')
     if (request !== bankRequest) return
-    if (data.source === 'supabase' || !questions.value.length) applyBank(data)
+    if (data.source === 'supabase' || !publicQuestions.value.length) applyBank(data)
     else warning.value = data.warning || '云端题库暂时无法同步。'
   } catch {
     if (request === bankRequest) warning.value = '入库已完成，但题库刷新失败，请稍后重新打开页面。'
@@ -139,7 +162,7 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); wi
 </script>
 
 <template>
-  <MobileStudy v-if="isMobile" :questions="filtered" :all-questions="questions" :categories="categories" :sources="sources" :filters="filters" :done="done" :drafts="drafts" :user="user" :epoch="accountEpoch" :loading="loading" :error="error" :warning="warning" :theme="theme" @session="setSession" @draft="updateDraft" @mark="toggleDone" @theme="theme = $event" @download="download" @retry="load" @imported="refreshQuestions" />
+  <MobileStudy v-if="isMobile" :questions="filtered" :all-questions="questions" :categories="categories" :sources="sources" :filters="filters" :done="done" :drafts="drafts" :user="user" :epoch="accountEpoch" :loading="loading" :error="error" :warning="warning" :theme="theme" @session="setSession" @draft="updateDraft" @mark="toggleDone" @theme="theme = $event" @download="download" @retry="load" @imported="refreshImported" />
   <template v-else>
   <header class="masthead">
     <div class="mast-in">
@@ -187,7 +210,7 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); wi
         </template>
         <!-- guide is a bundled static document, never database or user HTML. -->
         <section v-else-if="view === 'guide'" class="prose" v-html="guide"></section>
-        <QuestionImport v-else :key="user?.id || 'guest'" :user="user" :categories="categories" @imported="refreshQuestions" />
+        <QuestionImport v-else :key="user?.id || 'guest'" :user="user" :categories="categories" @imported="refreshImported" />
       </template>
     </main>
   </div>

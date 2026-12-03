@@ -28,6 +28,8 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field
 from backend.billing import Billing
 from backend.question_import import model_key, router as import_router
+from backend.wechat_billing import WechatBilling
+from backend.wechat_pay import WechatPayClient
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / 'backend' / 'data'
@@ -46,6 +48,7 @@ class Settings:
 
     database_url: str = field(default='', repr=False)
     billing_enabled: bool = False
+    wechat_pay_enabled: bool = False
 
     @property
     def configured(self):
@@ -59,7 +62,9 @@ class Settings:
             raise RuntimeError('Set ACCOUNT_DATABASE_URL before deploying on Render')
         return cls(os.getenv('SUPABASE_URL', '').rstrip('/'), os.getenv('SUPABASE_PUBLISHABLE_KEY', ''),
                    os.getenv('COOKIE_SECURE', 'false').lower() == 'true',
-                   os.getenv('DATABASE_PATH', str(ROOT / 'backend' / 'storage' / 'accounts.sqlite3')), database_url, bool(os.getenv('opcpay_api_key')))
+                   os.getenv('DATABASE_PATH', str(ROOT / 'backend' / 'storage' / 'accounts.sqlite3')),
+                   database_url, bool(os.getenv('opcpay_api_key')),
+                   bool(os.getenv('WECHAT_MCHID') and os.getenv('WECHAT_API_V3_KEY')))
 
 
 class Credentials(BaseModel):
@@ -221,14 +226,23 @@ def create_app(settings=None, transport=None):
             code_hash TEXT NOT NULL
         )''')
 
+    with database() as db:
+        db.execute('''CREATE TABLE IF NOT EXISTS private_questions (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(user_id,id)
+        )''')
+
     local_questions = read_data('questions')
     questions_by_id = {question['id']: question for question in local_questions}
     local_answers = {question['id']: question for question in local_questions if question.get('answer_revision')}
     categories, sources = read_data('categories'), read_data('sources')
 
+    WECHAT_NOTIFY = '/api/pay/wechat/notify'
+
     @app.middleware('http')
     async def security_headers(request: Request, call_next):
-        if request.url.path.startswith('/api/') and request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
+        if (request.url.path.startswith('/api/') and request.url.path != WECHAT_NOTIFY
+                and request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}):
             origin = request.headers.get('origin')
             expected = f'{request.url.scheme}://{request.headers.get("host", "")}'
             if request.headers.get('x-requested-with') != 'InterviewBank' or (origin and origin != expected):
@@ -519,6 +533,9 @@ def create_app(settings=None, transport=None):
 
     billing = Billing(database, enabled=settings.billing_enabled)
     app.include_router(billing.router(current_session))
+    wechat_client = WechatPayClient.from_env(ROOT) if settings.wechat_pay_enabled else None
+    wechat_billing = WechatBilling(database, wechat_client)
+    app.include_router(wechat_billing.router(current_session))
     feedback_active = set()
 
     def note_hash(content):
@@ -550,22 +567,27 @@ def create_app(settings=None, transport=None):
         streaming = False
         try:
             operation = None
-            if billing.enabled:
+            local_credit = wechat_billing.has_credit(uid)
+            if local_credit or billing.enabled:
                 try:
                     action = uuid.UUID(request.headers.get('x-ai-action', '')).hex
                 except ValueError:
                     raise HTTPException(422, '缺少点评业务编号，请刷新页面后重试') from None
-                operation = billing.reserve(uid, 'feedback', action, question_id)
+                operation = (wechat_billing.reserve_local(uid, 'feedback', action, question_id)
+                             if local_credit else billing.reserve(uid, 'feedback', action, question_id))
             if not operation or operation['state'] == 'new':
                 if not note or not note['content'].strip():
                     raise HTTPException(422, '请先在「理解」中保存你的回答')
                 key, model = model_key(), os.getenv('LLM_MODEL')
                 if not key or not model:
                     raise HTTPException(503, '点评模型尚未配置，请检查后端的 LLM_API_KEY 和 LLM_MODEL')
-                if operation:
+                if operation and not local_credit:
                     await billing.require_access(uid)
-                question = questions_by_id.get(question_id)
-                if settings.configured:
+                with database() as db:
+                    owned = db.execute('SELECT payload FROM private_questions WHERE user_id=? AND id=?',
+                                       (uid, question_id)).fetchone()
+                question = json.loads(owned['payload']) if owned else questions_by_id.get(question_id)
+                if not owned and settings.configured:
                     try:
                         rows = await supabase('GET', '/rest/v1/questions', params={
                             'select': 'payload,reference_answer', 'id': f'eq.{question_id}', 'limit': 1,
@@ -664,7 +686,11 @@ def create_app(settings=None, transport=None):
                         ).fetchone()
                         if not recorded:
                             raise HTTPException(409, '点评已在其他请求中处理，请使用原记录重试')
-                await billing.consume(operation)
+                if local_credit:
+                    if not wechat_billing.consume_local(uid, operation['id']):
+                        raise HTTPException(409, '点评次数已用完，请购买后重试')
+                else:
+                    await billing.consume(operation)
                 return save_result(prepared['content'], prepared['note_hash'])
 
             model_errors = (ValueError, KeyError, IndexError, TypeError, AttributeError)

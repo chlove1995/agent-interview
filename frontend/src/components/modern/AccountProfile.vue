@@ -1,4 +1,5 @@
 <script setup>
+import StatusTip from '../StatusTip.vue'
 import { ref } from 'vue'
 import { api } from '../../api.js'
 import { readAvatar } from '../../avatar.js'
@@ -67,7 +68,7 @@ async function save() {
       </template>
       <button v-else type="button" class="primary-button" :disabled="busy" @click="fileInput?.click()"><AppIcon name="edit" :size="18" />{{ busy ? '读取中…' : '更换头像' }}</button>
     </div>
-    <p v-if="message" class="account-card-message" :class="{ 'feedback-error': failed }" role="status">{{ message }}</p>
+    <StatusTip v-if="message" class="account-card-message" :tone="failed ? 'error' : 'success'">{{ message }}</StatusTip>
   </section>
   <div class="settings-card account-session">
     <ProfileIcon name="user" /><strong>登录状态</strong>

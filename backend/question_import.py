@@ -1,4 +1,4 @@
-"""Admin-only image extraction, editable drafts and idempotent public imports."""
+"""Image extraction and account-scoped question imports."""
 import base64
 import hashlib
 import json
@@ -78,12 +78,16 @@ def router(database, current_session, settings, categories, transport=None, *, i
     active = set()
     last_run = {}
 
-    def admin(request):
-        session = current_session(request)
+    def is_admin(session):
         allowed = {name.strip().casefold() for name in os.getenv('IMPORT_ADMIN_USERNAMES', '').split(',') if name.strip()}
-        if session.user['username'].casefold() not in allowed:
-            raise HTTPException(403, '仅配置的题库管理账号可以入库')
-        return session
+        return session.user['username'].casefold() in allowed
+
+    @routes.get('/private-questions')
+    def private_questions(request: Request):
+        uid = current_session(request).user['id']
+        with database() as db:
+            rows = db.execute('SELECT payload FROM private_questions WHERE user_id=? ORDER BY id', (uid,)).fetchall()
+        return {'questions': [json.loads(row['payload']) for row in rows]}
 
     def validate_entries(data):
         try:
@@ -96,14 +100,15 @@ def router(database, current_session, settings, categories, transport=None, *, i
 
     @routes.get('/status')
     def status(request: Request):
-        admin(request)
-        return {'model_configured': bool(model_key() and os.getenv('LLM_MODEL')),
-                'write_configured': bool(os.getenv('SUPABASE_SECRET_KEY') or os.getenv('SUPABASE_SERVICE_ROLE_KEY')),
+        public = is_admin(current_session(request))
+        cloud_write = settings.configured and bool(os.getenv('SUPABASE_SECRET_KEY') or os.getenv('SUPABASE_SERVICE_ROLE_KEY'))
+        return {'visibility': 'public' if public else 'private', 'model_configured': bool(model_key() and os.getenv('LLM_MODEL')),
+                'write_configured': not public or cloud_write,
                 'model': os.getenv('LLM_MODEL', '')}
 
     @routes.post('/preview')
     async def preview(request: Request):
-        session = admin(request)
+        session = current_session(request)
         uid = session.user['id']
         if uid in active or time.time() - last_run.get(uid, 0) < 30:
             raise HTTPException(429, '识别正在进行或间隔不足 30 秒，请稍后重试')
@@ -155,7 +160,7 @@ def router(database, current_session, settings, categories, transport=None, *, i
                 db.execute('INSERT INTO question_import_drafts VALUES(?,?,?,?,?)',
                            (draft_id, uid, json.dumps(entries, ensure_ascii=False), None, time.time()))
             usage_status = 'completed'
-            return {'draft_id': draft_id, 'entries': entries, 'notice': 'AI生成参考回答，尚未核验。请校对后再确认公开入库。'}
+            return {'draft_id': draft_id, 'entries': entries, 'notice': 'AI 生成的参考回答尚未核验，请校对后再入库。'}
         except httpx.RequestError:
             raise HTTPException(502, '模型服务连接失败或超时，请稍后重试') from None
         finally:
@@ -163,9 +168,36 @@ def router(database, current_session, settings, categories, transport=None, *, i
             if usage_id:
                 billing.record_usage(usage_id, usage_status, usage)
 
+    def commit_private(draft_id, uid, review):
+        with database() as db:
+            draft = db.execute(
+                'UPDATE question_import_drafts SET result=result WHERE id=? AND user_id=? RETURNING result',
+                (draft_id, uid),
+            ).fetchone()
+            if not draft:
+                raise HTTPException(404, '预览不存在或不属于当前账号')
+            if draft['result']:
+                return json.loads(draft['result'])
+            ids = []
+            for entry in review.entries:
+                identity = 'q_' + hashlib.sha256(('private-import-v1:' + uid + ':' + canonical(entry.question)).encode()).hexdigest()
+                payload = {'id': identity, 'q': entry.question, 'a': entry.answer,
+                           'c': entry.category, 'src': 'private', 'reference_answer': entry.answer}
+                inserted = db.execute(
+                    'INSERT INTO private_questions(user_id,id,payload) VALUES(?,?,?) '
+                    'ON CONFLICT(user_id,id) DO NOTHING RETURNING id',
+                    (uid, identity, json.dumps(payload, ensure_ascii=False)),
+                ).fetchone()
+                if inserted:
+                    ids.append(inserted['id'])
+            result = {'inserted': len(ids), 'skipped': len(review.entries) - len(ids), 'ids': ids}
+            db.execute('UPDATE question_import_drafts SET result=? WHERE id=? AND user_id=?',
+                       (json.dumps(result), draft_id, uid))
+            return result
+
     @routes.post('/{draft_id}/commit')
     async def commit(draft_id: str, request: Request):
-        session = admin(request)
+        session = current_session(request)
         with database() as db:
             draft = db.execute('SELECT * FROM question_import_drafts WHERE id=? AND user_id=?', (draft_id, session.user['id'])).fetchone()
         if not draft:
@@ -173,6 +205,8 @@ def router(database, current_session, settings, categories, transport=None, *, i
         if draft['result']:
             return json.loads(draft['result'])
         review = validate_entries(await limited_json(request))
+        if not is_admin(session):
+            return commit_private(draft_id, session.user['id'], review)
         key = os.getenv('SUPABASE_SECRET_KEY') or os.getenv('SUPABASE_SERVICE_ROLE_KEY')
         if not key or not settings.configured:
             raise HTTPException(503, '请在后端配置 Supabase 服务器写入密钥')
