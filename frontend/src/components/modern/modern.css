@@ -77,7 +77,7 @@
 .answer-switch button.active{background:linear-gradient(120deg,#e3e6ff,#dbd9ff);box-shadow:0 3px 10px #6d5de811;color:#4e40f1}
 .answer-surface{background:#f8f8ff;border:1px solid var(--rule-soft);border-radius:19px;padding:17px 14px 10px;animation:panel-in .22s ease-out;min-width:0}
 .answer-surface h3{display:flex;align-items:center;gap:8px;font-size:14px;color:#5343e4;margin:0 0 12px;font-weight:700;letter-spacing:0}.answer-surface h3 svg{color:#7367ff}.answer-prose{white-space:pre-wrap;font-size:14px;line-height:1.95;color:#41455f;margin:0;overflow-wrap:anywhere;text-wrap:pretty}
-.answer-surface pre{font-size:12px;white-space:pre;overflow:auto;background:#232640;color:#e0e6ff;border-radius:12px;padding:14px;max-width:100%}
+.answer-surface pre, .answer-preview-content pre{font-size:12px;white-space:pre;overflow:auto;background:#232640;color:#e0e6ff;border-radius:12px;padding:14px;max-width:100%}
 .answer-details{margin-top:16px;border-top:1px solid #dcdef2;padding-top:10px;font-size:12px;color:#69718a}.answer-details summary{cursor:pointer;min-height:32px}.answer-details p{overflow-wrap:anywhere;white-space:pre-wrap}.answer-details a{display:block;min-height:32px;line-height:2.5}.source-file{font-size:10px}
 .answer-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:12px 0 0}.answer-footer>span{font-size:10px;color:#7e83a2}.answer-footer .icon-button{min-height:32px;min-width:36px;padding:6px;border-radius:20px}
 .answer-collapsed{font-size:12px;text-align:center;color:var(--ink3);padding:14px 0}
@@ -335,25 +335,60 @@ html:has(.answer-preview[open]) { overflow: hidden; }
 }
 .answer-preview[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .answer-preview-bar {
+  position: relative;
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  padding: calc(10px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) 10px max(16px, env(safe-area-inset-left, 0px));
+  gap: 6px;
+  padding: calc(6px + env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px)) 6px max(14px, env(safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--rule);
   background: var(--panel);
 }
-.answer-preview-bar h2 { margin: 0; font-size: 18px; color: var(--ink); }
-.answer-preview-bar button { min-width: 44px; min-height: 44px; color: var(--blue); }
+.answer-preview-bar > h2 {
+  margin: 0 auto 0 0;
+  padding-inline-start: 9px;
+  border-inline-start: 3px solid var(--blue);
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.2;
+}
+.answer-preview-bar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 44px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border-radius: 12px;
+  color: var(--blue);
+}
+.answer-preview-bar .answer-preview-add {
+  gap: 4px;
+  padding-inline: 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.answer-preview-bar .icon-button { background: transparent; box-shadow: none; color: var(--ink); }
+.answer-preview-bar .icon-button:hover { background: var(--paper); }
+.answer-preview-term-status:empty { position: absolute; }
+.answer-preview-term-status:not(:empty) {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-end: 14px;
+  padding: 6px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--blue);
+  font-size: 12px;
+}
 .answer-preview-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .answer-preview-content { max-width: 780px; margin: 0 auto; padding: 18px 20px calc(28px + env(safe-area-inset-bottom, 0px)); overflow-wrap: anywhere; }
 .answer-preview-content > h3 { margin: 0 0 18px; color: var(--ink); font-size: clamp(18px, 4.5vw, 23px); line-height: 1.45; }
 .answer-preview-content .answer-prose { color: var(--ink); }
-.answer-preview-content pre { overflow-x: auto; }
 
-.answer-preview-bar { gap: 8px; }
-.answer-preview-bar > h2 { margin-inline-end: auto; }
-.answer-preview-bar .answer-preview-add { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; padding-inline: 8px; font-size: 12px; }
-.answer-preview-term-status { color: var(--blue); font-size: 11px; text-align: end; }
 .answer-term-dialog { width: min(420px, calc(100% - 32px)); padding: 18px; border: 1px solid var(--rule); border-radius: 20px; background: var(--panel); color: var(--ink); }
 .answer-term-dialog::backdrop { background: #10122888; }
 .answer-term-dialog h2 { margin: 0 0 14px; font-size: 18px; color: var(--ink); }
