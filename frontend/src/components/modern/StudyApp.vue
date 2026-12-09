@@ -11,6 +11,7 @@ import QuestionCard from './StudyQuestion.vue'
 import QuestionImport from '../QuestionImport.vue'
 import QuestionDirectory from '../QuestionDirectory.vue'
 import { resetFilters } from '../../bank.js'
+import { api } from '../../api.js'
 import AppIcon from './AppIcon.vue'
 import RobotMascot from './RobotMascot.vue'
 import allIcon from './quick-icons/all.png'
@@ -32,6 +33,23 @@ function openTerm(word = '') {
   switchTab('terms')
 }
 const tab = ref('study'), index = ref(0), panel = ref('answer'), filtersOpen = ref(false)
+const savedTerms = ref([])
+const termsKey = computed(() => 'agent_bank_saved_terms_v1:' + (props.user?.id || 'guest'))
+watch(termsKey, key => {
+  try {
+    const data = JSON.parse(localStorage.getItem(key) || '[]')
+    savedTerms.value = Array.isArray(data) ? data.filter(item => typeof item?.word === 'string') : []
+  } catch { savedTerms.value = [] }
+}, { immediate: true })
+function saveTerm(word, meaning) {
+  const key = word.toLowerCase()
+  const previous = savedTerms.value.find(item => item.word.toLowerCase() === key)
+  if (previous && (!meaning || previous.meaning === meaning)) return
+  const item = { word, meaning, questionId: current.value?.id || previous?.questionId }
+  const next = previous ? savedTerms.value.map(entry => entry === previous ? item : entry) : [...savedTerms.value, item]
+  localStorage.setItem(termsKey.value, JSON.stringify(next))
+  savedTerms.value = next
+}
 const onlyFavorites = ref(false)
 const favorites = ref({})
 const studyQuestions = computed(() => props.questions.filter(q => !onlyFavorites.value || favorites.value[q.id]))
@@ -40,33 +58,85 @@ const fullBank = computed(() => props.allQuestions || props.questions)
 const jumpNumber = ref(''), jumpMessage = ref(''), restoring = ref(false)
 const memoryKey = computed(() => `agent_bank_reading_v1:${props.user?.id || 'guest'}`)
 const savedId = ref('')
+let pendingResume = ''
+let navigationVersion = 0
+let queuedPosition = null
+let savingPosition = false
+let lastSynced = ''
+let hydratingNavigation = null
+
+async function saveCloudPosition(body) {
+  queuedPosition = { body, account: memoryKey.value }
+  if (savingPosition) return
+  savingPosition = true
+  try {
+    while (queuedPosition) {
+      const update = queuedPosition
+      queuedPosition = null
+      if (update.account !== memoryKey.value) continue
+      try {
+        await api('/reading-position', { method: 'PUT', body: update.body, keepalive: true })
+      } catch {
+        if (update.account === memoryKey.value && lastSynced === update.body) lastSynced = ''
+      }
+    }
+  } finally { savingPosition = false }
+}
+const filterState = () => {
+  const { cat, src, tags, kw, sort } = props.filters
+  return { cat, src, tags: [...tags], kw, sort }
+}
+const contextKey = computed(() => JSON.stringify([filterState(), onlyFavorites.value]))
+
 async function selectQuestion(id) {
+  navigationVersion++
+  const account = memoryKey.value
+  pendingResume = ''
   restoring.value = true
   onlyFavorites.value = false
   resetFilters(props.filters)
   await nextTick()
+  if (account !== memoryKey.value) return
   const found = studyQuestions.value.findIndex(q => q.id === id)
   index.value = found >= 0 ? found : 0
   panel.value = 'answer'; filtersOpen.value = false; tab.value = 'study'
   await nextTick()
+  if (account !== memoryKey.value) return
   restoring.value = false
   rememberCurrent()
   window.scrollTo({ top: 0 })
 }
-watch([() => props.loading, () => props.user?.id], async () => {
-  if (props.loading) return
-  restoring.value = true
-  try { savedId.value = localStorage.getItem(memoryKey.value) || '' } catch { savedId.value = '' }
-  if (tab.value === 'study' && savedId.value && fullBank.value.some(q => q.id === savedId.value)) await selectQuestion(savedId.value)
-  else { index.value = 0; await nextTick(); restoring.value = false; rememberCurrent() }
-}, { immediate: true })
+
+function readPosition(key) {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return null
+    if (raw.startsWith('q_')) return { id: raw }
+    return JSON.parse(raw)
+  } catch { return null }
+}
+
+function resumeWhenAvailable() {
+  if (!pendingResume) return
+  const found = studyQuestions.value.findIndex(question => question.id === pendingResume)
+  if (found < 0) return
+  index.value = found
+  pendingResume = ''
+}
+
 function rememberCurrent() {
   const id = current.value?.id
-  if (!id || props.loading || restoring.value) return
+  if (!id || tab.value !== 'study' || props.loading || restoring.value || pendingResume) return
   savedId.value = id
-  try { localStorage.setItem(memoryKey.value, id) } catch { /* storage optional */ }
+  const position = JSON.stringify({ id, filters: filterState(), favorites: onlyFavorites.value })
+  try { localStorage.setItem(memoryKey.value, position) } catch { /* storage optional */ }
+  if (props.user && hydratingNavigation !== navigationVersion && position !== lastSynced) {
+    lastSynced = position
+    void saveCloudPosition(position)
+  }
 }
-watch(() => current.value?.id, rememberCurrent, { flush: 'post' })
+
+watch([() => current.value?.id, contextKey, tab, () => props.loading], rememberCurrent, { flush: 'post' })
 function jump() {
   const number = Number(jumpNumber.value)
   if (!Number.isInteger(number) || number < 1 || number > fullBank.value.length) {
@@ -120,8 +190,18 @@ function chooseCategory(key) {
 }
 function chooseDirectory(id) { selectQuestion(id) }
 const favoriteCount = computed(() => fullBank.value.filter(q => favorites.value[q.id]).length)
-watch(() => [props.filters.cat, props.filters.src, props.filters.kw, props.filters.sort, props.filters.tags.join(',')], () => { index.value = 0; panel.value = 'answer' })
+watch(contextKey, () => {
+  if (restoring.value) return
+  navigationVersion++
+  pendingResume = ''
+  index.value = 0
+  panel.value = 'answer'
+})
 watch([fullBank, studyQuestions], ([bank, list], [previousBank, previousList]) => {
+  if (pendingResume) {
+    resumeWhenAvailable()
+    return
+  }
   if (bank !== previousBank && !restoring.value) {
     const previousId = previousList[index.value]?.id
     const position = list.findIndex(q => q.id === previousId)
@@ -132,7 +212,54 @@ watch([fullBank, studyQuestions], ([bank, list], [previousBank, previousList]) =
   }
   index.value = Math.max(0, Math.min(index.value, list.length - 1))
 })
+async function restorePosition(key, saved) {
+  restoring.value = true
+  savedId.value = typeof saved?.id === 'string' ? saved.id : ''
+  pendingResume = savedId.value
+  index.value = 0
+  panel.value = 'answer'
+  resetFilters(props.filters)
+  const filters = saved?.filters
+  if (filters) {
+    for (const field of ['cat', 'src', 'kw', 'sort']) {
+      if (typeof filters[field] === 'string') props.filters[field] = filters[field]
+    }
+    if (Array.isArray(filters.tags)) props.filters.tags = filters.tags.filter(tag => typeof tag === 'string')
+  }
+  onlyFavorites.value = saved?.favorites === true && !!favorites.value[savedId.value]
+  await nextTick()
+  if (key !== memoryKey.value) return
+  resumeWhenAvailable()
+  restoring.value = false
+}
+
+watch(memoryKey, async key => {
+  const original = readPosition(key)
+  const navigation = ++navigationVersion
+  hydratingNavigation = navigation
+  lastSynced = ''
+  await restorePosition(key, original)
+  if (key !== memoryKey.value || navigation !== navigationVersion) return
+  if (!props.user) {
+    rememberCurrent()
+    return
+  }
+  // Load locally first, then restore the account copy if navigation has not started.
+  try {
+    const { position } = await api('/reading-position', { signal: AbortSignal.timeout(5000) })
+    if (key !== memoryKey.value || navigation !== navigationVersion) return
+    if (position) await restorePosition(key, position)
+    if (key !== memoryKey.value || navigation !== navigationVersion) return
+    hydratingNavigation = null
+    if (position && current.value?.id === position.id) {
+      lastSynced = JSON.stringify({ id: position.id, filters: filterState(), favorites: onlyFavorites.value })
+    }
+    rememberCurrent()
+  } catch { /* A later navigation can sync after connectivity returns. */ }
+}, { immediate: true })
 function turn(delta) {
+  navigationVersion++
+  pendingResume = ''
   index.value = Math.max(0, Math.min(index.value + delta, studyQuestions.value.length - 1))
   panel.value = 'answer'
   window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -155,6 +282,8 @@ async function closeFilters() {
   filterTrigger.value?.focus()
 }
 function resetSearch() {
+  navigationVersion++
+  pendingResume = ''
   onlyFavorites.value = false
   resetFilters(props.filters)
   index.value = 0
@@ -214,7 +343,7 @@ function resetSearch() {
         <div v-if="filters.kw || filters.cat !== 'all' || onlyFavorites || filters.tags.length || filters.src !== 'all'" class="study-context"><span>{{ onlyFavorites ? '我的收藏' : filters.src === 'private' ? '个人题库' : category }}<i></i>{{ studyQuestions.length }} 道题</span><button v-if="filters.kw || filters.cat !== 'all' || onlyFavorites || filters.tags.length || filters.src !== 'all'" @click="resetSearch">查看全部 <AppIcon name="right" :size="13" /></button><span v-else>每天进步一点点</span></div>
         <div class="reading-progress" role="progressbar" aria-label="当前题目进度" :aria-valuenow="position" :aria-valuemax="Math.max(1, studyQuestions.length)" aria-valuemin="0"><i :style="{ width: `${percent}%` }"></i></div>
         <Transition name="modern-page" mode="out-in">
-          <QuestionCard v-if="current" :key="`${epoch}:${user?.id || 'guest'}:${current.id}`" :question="current" :number="position" :total="studyQuestions.length" :mastered="mastered" :favorite="!!favorites[current.id]" :done="!!done[current.id]" :user="user" :draft="drafts[current.id]" compact :panel="panel" @panel="panel = $event" @term="openTerm" @login="goToLogin" @billing="switchTab('usage')" @favorite="toggleFavorite" @mark="emit('mark', current.id)" @draft="emit('draft', current.id, $event)" />
+          <QuestionCard v-if="current" :key="`${epoch}:${user?.id || 'guest'}:${current.id}`" :question="current" :save-term="saveTerm" :number="position" :total="studyQuestions.length" :mastered="mastered" :favorite="!!favorites[current.id]" :done="!!done[current.id]" :user="user" :draft="drafts[current.id]" compact :panel="panel" @panel="panel = $event" @term="openTerm" @login="goToLogin" @billing="switchTab('usage')" @favorite="toggleFavorite" @mark="emit('mark', current.id)" @draft="emit('draft', current.id, $event)" />
           <section v-else class="empty-card"><AppIcon :name="onlyFavorites ? 'star' : 'search'" :size="34" /><h2>{{ onlyFavorites ? '还没有收藏的题目' : '没有找到相关题目' }}</h2><p>{{ onlyFavorites ? '点亮题目右上角的星标，把重点留给下次复习。' : '试试其他关键词，或清除筛选后继续。' }}</p><button class="soft-button" @click="resetSearch">查看全部题目</button></section>
         </Transition>
       </template>
@@ -222,7 +351,7 @@ function resetSearch() {
       <AiUsageHistory v-else-if="tab === 'usage-history'" :key="user?.id || 'guest'" :user="user"
         @back="switchTab('profile')" @login="goToLogin" />
       <AnswerHistory v-else-if="tab === 'history'" :key="user?.id || 'guest'" :questions="fullBank" :user="user" @back="switchTab('profile')" @login="goToLogin" @select-question="selectQuestion" />
-      <TermsPage v-else-if="tab === 'terms'" :questions="fullBank" :selected="selectedTerm" :back-label="termSource === 'profile' ? '返回我的' : '返回问答'" @back="switchTab(termSource)" @select-question="selectQuestion" />
+      <TermsPage v-else-if="tab === 'terms'" :questions="fullBank" :saved-terms="savedTerms" :selected="selectedTerm" :back-label="termSource === 'profile' ? '返回我的' : '返回问答'" @back="switchTab(termSource)" @select-question="selectQuestion" />
       <QuestionDirectory v-else-if="tab === 'guide'" :questions="fullBank" :current-id="savedId" @select="chooseDirectory" />
       <QuestionImport v-else-if="tab === 'sources'" :key="user?.id || 'guest'" :user="user" :categories="categories" @imported="emit('imported', $event)">
         <template #login-action><button type="button" class="soft-button" @click="goToLogin">去登录<AppIcon name="right" :size="15" /></button></template>

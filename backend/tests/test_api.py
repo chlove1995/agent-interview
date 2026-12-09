@@ -316,3 +316,55 @@ def test_billing_usage_history_pages_only_current_user(tmp_path):
         assert not second['has_more'] and [item['id'] for item in second['usage']] == ['usage-00']
         assert first['totals']['calls'] == second['totals']['calls'] == 21
         assert 'usage' not in client.get('/api/billing?include_usage=false').json()
+
+
+def test_reading_position_is_persisted_and_account_scoped(tmp_path):
+    settings = Settings(database_path=str(tmp_path / 'reading.sqlite3'))
+    path = '/api/reading-position'
+    position = {'id': 'q_' + 'a' * 64, 'favorites': False,
+                'filters': {'cat': 'tool', 'src': 'all', 'tags': [], 'kw': '', 'sort': 'default'}}
+    with TestClient(create_app(settings)) as client:
+        assert client.get(path).status_code == 401
+        signup(client)
+        assert client.get(path).json() == {'position': None}
+        assert client.put(path, headers=WRITE, json=position).status_code == 204
+        assert client.put(path, headers=WRITE, json={**position, 'user_id': 'someone-else'}).status_code == 422
+        signup(client, 'Bobby')
+        assert client.get(path).json() == {'position': None}
+    with TestClient(create_app(settings)) as client:
+        client.post('/api/auth/login', headers=WRITE, json={'username': 'Alice', 'password': 'test-password-123'})
+        assert client.get(path).json() == {'position': position}
+
+
+def test_configured_accounts_can_generate_feedback_without_charging(tmp_path, monkeypatch):
+    from backend.billing import Billing
+    from backend.wechat_billing import WechatBilling
+
+    monkeypatch.setenv('IMPORT_ADMIN_USERNAMES', 'chenhao, qingchi')
+    monkeypatch.setenv('LLM_API_KEY', 'mock-key')
+    monkeypatch.setenv('LLM_MODEL', 'mock-model')
+    monkeypatch.setenv('LLM_BASE_URL', 'https://model.example/v1')
+    question = next(q for q in read_data('questions') if q.get('reference_answer'))
+    path = f'/api/questions/{question["id"]}'
+
+    async def gateway(self, operation, **data):
+        assert operation == 'access'
+        return {'decision': 'PURCHASE_REQUIRED'}
+
+    def has_credit(self, uid):
+        return False
+
+    def model(request):
+        return httpx.Response(200, json={'choices': [{'message': {'content': '评分：60/100'}}]})
+
+    monkeypatch.setattr(Billing, 'call', gateway)
+    monkeypatch.setattr(WechatBilling, 'has_credit', has_credit)
+    settings = Settings(database_path=str(tmp_path / 'whitelist.sqlite3'), billing_enabled=True)
+    with TestClient(create_app(settings, httpx.MockTransport(model))) as client:
+        for username in ('chenhao', 'qingchi', 'qingch'):
+            assert signup(client, username).status_code == 200
+            assert client.put(path + '/note', headers=WRITE, json={'content': 'test answer'}).status_code == 200
+            headers = {**WRITE, 'X-AI-Action': '9446b2cd-a930-47cd-8d64-cb6543167abc'}
+            expected = 409 if username == 'qingch' else 200
+            assert client.post(path + '/feedback', headers=headers).status_code == expected
+            assert client.get('/api/billing/usage').json()['totals']['calls'] == int(expected == 200)

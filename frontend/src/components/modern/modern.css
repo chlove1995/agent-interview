@@ -292,3 +292,72 @@ html[data-theme=dark] .feedback-score-low{color:#f1a4b6}
 .terms-toolbar .billing-refresh { margin-inline-start: auto; width: 44px; min-height: 44px; padding: 0; display: grid; place-items: center; flex-shrink: 0; }
 .billing-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
 .van-toast[role='dialog'] { z-index: 3000; }
+
+.question-heading .question-copy-title {
+  min-width: 36px;
+  min-height: 34px;
+  padding: 5px;
+  margin-inline-start: 4px;
+  vertical-align: middle;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--blue);
+  box-shadow: none;
+}
+.question-heading .question-copy-title:hover { background: var(--blue-soft); }
+
+.answer-markdown { margin-block: 10px; color: var(--ink); font-size: inherit; line-height: 1.75; overflow-wrap: anywhere; }
+.answer-markdown > :first-child { margin-top: 0; }
+.answer-markdown h1, .answer-markdown h2, .answer-markdown h3 { color: var(--ink); margin: .9em 0 .4em; font-size: 1.1em; }
+.answer-markdown ul, .answer-markdown ol { padding-inline-start: 1.4em; }
+.answer-markdown blockquote { margin-inline: 0; padding-inline-start: 12px; border-inline-start: 3px solid var(--blue-line); }
+.answer-markdown pre { white-space: pre; overflow-x: auto; }
+.answer-markdown table { display: block; overflow-x: auto; border-collapse: collapse; }
+.answer-markdown th, .answer-markdown td { border: 1px solid var(--rule); padding: 5px 9px; }
+.answer-markdown a { color: var(--blue); text-decoration: underline; }
+
+.answer-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
+.answer-panel-heading > h3 { margin: 0; }
+.answer-panel-heading .icon-button { color: var(--blue); }
+html:has(.answer-preview[open]) { overflow: hidden; }
+.answer-preview {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--paper);
+  color: var(--ink);
+}
+.answer-preview[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.answer-preview-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) 10px max(16px, env(safe-area-inset-left, 0px));
+  border-bottom: 1px solid var(--rule);
+  background: var(--panel);
+}
+.answer-preview-bar h2 { margin: 0; font-size: 18px; color: var(--ink); }
+.answer-preview-bar button { min-width: 44px; min-height: 44px; color: var(--blue); }
+.answer-preview-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.answer-preview-content { max-width: 780px; margin: 0 auto; padding: 18px 20px calc(28px + env(safe-area-inset-bottom, 0px)); overflow-wrap: anywhere; }
+.answer-preview-content > h3 { margin: 0 0 18px; color: var(--ink); font-size: clamp(18px, 4.5vw, 23px); line-height: 1.45; }
+.answer-preview-content .answer-prose { color: var(--ink); }
+.answer-preview-content pre { overflow-x: auto; }
+
+.answer-preview-bar { gap: 8px; }
+.answer-preview-bar > h2 { margin-inline-end: auto; }
+.answer-preview-bar .answer-preview-add { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; padding-inline: 8px; font-size: 12px; }
+.answer-preview-term-status { color: var(--blue); font-size: 11px; text-align: end; }
+.answer-term-dialog { width: min(420px, calc(100% - 32px)); padding: 18px; border: 1px solid var(--rule); border-radius: 20px; background: var(--panel); color: var(--ink); }
+.answer-term-dialog::backdrop { background: #10122888; }
+.answer-term-dialog h2 { margin: 0 0 14px; font-size: 18px; color: var(--ink); }
+.answer-term-dialog label { display: grid; gap: 6px; font-size: 13px; }
+.answer-term-dialog input { width: 100%; min-height: 44px; border: 1px solid var(--rule); border-radius: 10px; padding-inline: 10px; background: var(--sink); color: var(--ink); font-size: 16px; }
+.answer-term-dialog form > div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.answer-term-dialog label + label { margin-top: 11px; }

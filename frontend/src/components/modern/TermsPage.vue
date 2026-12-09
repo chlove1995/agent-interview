@@ -1,13 +1,33 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import AppIcon from './AppIcon.vue'
-import { collectTerms } from '../../terms.js'
-const props = defineProps({ questions: Array, selected: String, backLabel: String })
+import { collectTerms, findTermMeaning } from '../../terms.js'
+const props = defineProps({ questions: Array, savedTerms: Array, selected: String, backLabel: String })
 defineEmits(['back', 'select-question'])
 const query = ref(''), message = ref(''), speaking = ref(''), slow = ref(false)
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
 const pageSize = 48
-const terms = computed(() => collectTerms(props.questions))
+const terms = computed(() => {
+  const indexed = new Map(collectTerms(props.questions).map(term => [term.key, term]))
+  for (const item of props.savedTerms || []) {
+    if (typeof item?.word !== 'string' || !item.word.trim()) continue
+    const key = item.word.toLowerCase()
+    const index = props.questions.findIndex(question => question.id === item.questionId)
+    const question = props.questions[index]
+    const meaning = item.meaning || findTermMeaning(item.word, question?.reference_answer, question?.a, question?.q, question?.f)
+    if (!indexed.has(key)) {
+      indexed.set(key, {
+        key, word: item.word, count: question ? 1 : 0, meaning,
+        questions: question ? [{ id: question.id, number: index + 1, title: question.q }] : [],
+      })
+    }
+    const term = indexed.get(key)
+    term.saved = true
+    if (meaning) term.meaning = meaning
+  }
+  return [...indexed.values()].sort((a, b) => a.word.localeCompare(b.word, 'en'))
+})
+const personalTerms = computed(() => terms.value.filter(term => term.saved))
 const initials = computed(() => new Set(terms.value.map(term => term.key[0].toUpperCase())))
 const letter = ref(props.selected?.[0]?.toUpperCase() || alphabet.find(initial => initials.value.has(initial)) || '')
 const selectedKey = ref(props.selected?.toLowerCase() || '')
@@ -101,7 +121,7 @@ onBeforeUnmount(stop)
         <span class="term-meaning">{{ selectedTerm.meaning || '暂无中文释义' }}</span>
       </div>
       <small>出现于 {{ selectedTerm.count }} 道题</small>
-      <div :key="selectedTerm.key" class="term-related">
+      <div v-if="selectedTerm.questions.length" :key="selectedTerm.key" class="term-related">
         <button type="button" class="term-question-link" @click="$emit('select-question', selectedTerm.questions[0].id)">
           <span>第 {{ selectedTerm.questions[0].number }} 题 · {{ selectedTerm.questions[0].title }}</span>
           <AppIcon name="right" :size="18" />
@@ -141,6 +161,15 @@ onBeforeUnmount(stop)
         <p v-if="message" role="status">{{ message }}</p>
       </form>
     </article>
+
+    <section v-if="!practicing && personalTerms.length" class="term-directory">
+      <div class="terms-toolbar"><h2>我加入的名称</h2><span class="count-pill">{{ personalTerms.length }} 个</span></div>
+      <ul class="term-list">
+        <li v-for="term in personalTerms" :key="term.key">
+          <button type="button" lang="en" :aria-pressed="selectedKey === term.key" @click="selectTerm(term)">{{ term.word }}</button>
+        </li>
+      </ul>
+    </section>
 
     <section v-show="!practicing" class="term-directory">
       <div class="terms-toolbar"><h2>名称总览</h2><span class="count-pill" aria-live="polite">{{ results.length }} 个</span></div>

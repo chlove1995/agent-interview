@@ -8,6 +8,12 @@ export function plainText(value = '') {
   return String(value).replace(/<br\s*\/?\s*>/gi, '\n').replace(/<[^>]*>/g, '')
 }
 
+export function isMarkdownAnswer(answer, format) {
+  if (typeof answer !== 'string' || !answer.trim() || format === 'text') return false
+  if (format === 'markdown') return true
+  return /^(?: {0,3}#{1,6}[ \t]+\S| {0,3}(?:```|~~~))/m.test(answer)
+}
+
 export function filterQuestions(questions, filters, done) {
   const { cat = 'all', src = 'all', tags = [], kw = '', sort = 'default' } = filters
   const keyword = kw.trim().toLowerCase()

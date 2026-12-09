@@ -177,8 +177,9 @@ onMounted(() => load())
       <section v-if="overview" class="purchase-details">
         <div class="purchase-balance">
           <span class="purchase-symbol purchase-symbol--blue"><img :src="layersIcon" alt=""></span>
-          <span><h2>点评次数</h2><small>剩余可用次数</small></span>
-          <strong v-if="overview.remaining != null || wxEnabled">{{ (overview.remaining || 0) + wxBalance }} <small>次</small></strong>
+          <span><h2>点评次数</h2><small>{{ overview.exempt ? '无需充值，点评不扣次数' : '剩余可用次数' }}</small></span>
+          <strong v-if="overview.exempt">免扣费</strong>
+          <strong v-else-if="overview.remaining != null || wxEnabled">{{ (overview.remaining || 0) + wxBalance }} <small>次</small></strong>
           <strong v-else aria-label="暂无额度数据">—</strong>
         </div>
         <StatusTip v-if="overview.payment_error || !overview.enabled" :tone="overview.payment_error ? 'error' : 'warning'">{{ overview.payment_error || '当前服务未开启一人付。' }}</StatusTip>

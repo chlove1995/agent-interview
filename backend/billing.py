@@ -152,7 +152,7 @@ class Billing:
             'WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?', (uid, limit, offset),
         ).fetchall()]
 
-    def router(self, current_session):
+    def router(self, current_session, is_exempt):
         routes = APIRouter(prefix='/api/billing')
 
         @routes.get('/usage')
@@ -166,7 +166,8 @@ class Billing:
 
         @routes.get('')
         async def overview(request: Request, include_usage: bool = True):
-            uid = current_session(request).user['id']
+            user = current_session(request).user
+            uid = user['id']
             with self.database() as db:
                 usage_data = {'usage': self.usage_rows(db, uid, 100),
                               'totals': self.usage_totals(db, uid)} if include_usage else {}
@@ -177,7 +178,7 @@ class Billing:
                 entry = dict(row)
                 entry['verification'] = json.loads(entry.pop('payload') or 'null')
                 purchase_history.append(entry)
-            result = {'enabled': self.enabled, 'purchases': purchase_history, **usage_data}
+            result = {'enabled': self.enabled, 'exempt': is_exempt(user), 'purchases': purchase_history, **usage_data}
             if self.enabled:
                 try:
                     caps, product, access = await asyncio.gather(

@@ -1,8 +1,12 @@
 <script setup>
+import { showFailToast, showSuccessToast } from 'vant'
+import 'vant/lib/toast/index.css'
 import TermText from './TermText.vue'
+import AnswerContent from './AnswerContent.vue'
 import { confirmFeedbackRegeneration, confirmNoteDeletion } from '../../confirm.js'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../../api.js'
+import { findTermMeaning } from '../../terms.js'
 import { plainText } from '../../bank.js'
 import AppIcon from './AppIcon.vue'
 
@@ -18,15 +22,90 @@ const props = defineProps({
   draft: { type: Object, default: null },
   compact: { type: Boolean, default: false },
   panel: { type: String, default: null },
+  saveTerm: Function,
 })
 const emit = defineEmits(['toggle', 'panel', 'mark', 'draft', 'expired', 'favorite', 'term', 'login', 'billing'])
 const busy = ref(false)
 const q = computed(() => props.question)
 const hasNote = computed(() => !!props.user && props.draft?.hasSavedNote === true)
-const referenceLinks = computed(() => (Array.isArray(q.value.answer_sources) ? q.value.answer_sources : []).filter(link => typeof link === 'string' && /^https:\/\//i.test(link)))
 const text = computed(() => q.value.reference_answer || plainText(q.value.a))
-const answerParagraphs = computed(() => String(text.value ?? '').split(/\r?\n/).filter(line => line.trim()))
 const answerKind = computed(() => q.value.answer_review === 'ai_generated_user_confirmed' ? 'AI 生成参考（已确认入库）' : q.value.reference_answer ? '参考答案' : q.value.a ? '答题骨架' : '暂无答案')
+const previewDialog = ref(null)
+const previewOpen = ref(false)
+const previewContent = ref(null)
+const termDialog = ref(null)
+const selectedPreviewWord = ref('')
+const termDraft = ref('')
+const termMeaning = ref('')
+const meaningEdited = ref(false)
+const termStatus = ref('')
+const termError = ref('')
+
+function rememberPreviewSelection() {
+  if (!previewOpen.value) return
+  const selection = window.getSelection()
+  if (!selection?.rangeCount || selection.isCollapsed
+      || !previewContent.value?.contains(selection.getRangeAt(0).commonAncestorContainer)) return
+  selectedPreviewWord.value = selection.toString().trim().replace(/\s+/g, ' ').slice(0, 80)
+}
+
+function confirmPreviewTerm() {
+  rememberPreviewSelection()
+  termDraft.value = selectedPreviewWord.value
+  meaningEdited.value = false
+  prefillTermMeaning()
+  termError.value = ''
+  termDialog.value?.showModal()
+}
+
+function prefillTermMeaning() {
+  if (!meaningEdited.value) termMeaning.value = findTermMeaning(termDraft.value, text.value, q.value.q, q.value.f)
+}
+
+function addPreviewTerm() {
+  const word = termDraft.value.trim().replace(/\s+/g, ' ')
+  if (!/^[a-z][a-z0-9 .+#&/_()-]{0,79}$/i.test(word) || !/[a-z]/i.test(word)) {
+    termError.value = '请输入要加入的英文单词或短语。'
+    return
+  }
+  try {
+    props.saveTerm(word, termMeaning.value.trim())
+    termDialog.value?.close()
+    termStatus.value = '已加入专业名称'
+    selectedPreviewWord.value = ''
+  } catch { termError.value = '保存失败，请检查浏览器存储权限后重试。' }
+}
+
+function closeAnswerPreview() {
+  previewOpen.value = false
+  selectedPreviewWord.value = ''
+  termStatus.value = ''
+  document.removeEventListener('selectionchange', rememberPreviewSelection)
+}
+
+onBeforeUnmount(() => document.removeEventListener('selectionchange', rememberPreviewSelection))
+
+function openAnswerPreview() {
+  previewDialog.value?.showModal()
+  previewOpen.value = true
+  document.addEventListener('selectionchange', rememberPreviewSelection)
+}
+function openPreviewTerm(term) {
+  previewDialog.value?.close()
+  emit('term', term)
+}
+
+async function copyTitle() {
+  const question = q.value
+  try {
+    await navigator.clipboard.writeText(question.q)
+  } catch {
+    if (q.value === question) showFailToast('复制失败，请手动复制')
+    return
+  }
+  if (q.value === question) showSuccessToast('已复制标题')
+}
+
 const copyStatus = ref('')
 async function copyAnswer() {
   try { await navigator.clipboard.writeText(text.value); copyStatus.value = '已复制答案' }
@@ -201,19 +280,57 @@ watch(() => props.panel, value => {
       <span class="question-mastered-count">已掌握 {{ mastered }} 题</span>
       <button class="icon-button favorite-button" :class="{ selected: favorite }" :aria-pressed="favorite" :aria-label="favorite ? '取消收藏' : '收藏题目'" @click="emit('favorite')"><AppIcon name="star" :size="25" /></button>
     </div>
-    <div class="question-heading"><h2><TermText :text="q.q" @term="emit('term', $event)" /></h2></div>
+    <div class="question-heading">
+      <h2><TermText :text="q.q" @term="emit('term', $event)" />
+        <button type="button" class="icon-button question-copy-title" aria-label="复制题目标题" title="复制题目标题" @click="copyTitle">
+          <AppIcon name="copy" :size="16" />
+        </button>
+      </h2>
+    </div>
     <div class="answer-switch" role="tablist" aria-label="答案、理解与点评">
       <button id="answer-tab" role="tab" :aria-selected="panel === 'answer'" aria-controls="answer-panel" :class="{ active: panel === 'answer' }" @click="emit('panel', panel === 'answer' ? null : 'answer')"><AppIcon name="bulb" :size="21" />答案</button>
       <button id="note-tab" role="tab" :aria-selected="panel === 'note'" aria-controls="note-panel" :class="{ active: panel === 'note' }" @click="emit('panel', panel === 'note' ? null : 'note')"><AppIcon name="note" :size="20" />理解<span v-if="hasNote" class="tab-completion"><AppIcon name="check" :size="12" /><span class="sr-only">已保存</span></span></button>
       <button id="feedback-tab" role="tab" :aria-selected="panel === 'feedback'" aria-controls="feedback-panel" :class="{ active: panel === 'feedback' }" @click="emit('panel', panel === 'feedback' ? null : 'feedback')"><AppIcon name="spark" :size="19" />点评<span v-if="user && feedback?.content" class="tab-completion"><AppIcon name="check" :size="12" /><span class="sr-only">已生成</span></span></button>
     </div>
     <section v-show="panel === 'answer'" id="answer-panel" class="answer-surface" role="tabpanel" aria-labelledby="answer-tab">
-      <h3><AppIcon name="file" :size="20" />{{ answerKind }}</h3>
-      <p v-for="(paragraph, index) in answerParagraphs" :key="index" class="answer-prose"><TermText :text="paragraph" @term="emit('term', $event)" /></p>
-      <pre v-if="q.pre"><TermText :text="q.pre" @term="emit('term', $event)" /></pre>
-      <details v-if="q.f || referenceLinks.length || q.file" class="answer-details"><summary>追问与参考资料</summary><p v-if="q.f"><TermText :text="q.f" @term="emit('term', $event)" /></p><p v-if="q.file" class="source-file">{{ q.file }}</p><a v-for="(link, i) in referenceLinks" :key="link" :href="link" target="_blank" rel="noopener noreferrer">参考资料 {{ i + 1 }} ↗</a></details>
+      <div class="answer-panel-heading">
+        <h3><AppIcon name="file" :size="20" />{{ answerKind }}</h3>
+        <button v-if="text || q.pre" type="button" class="icon-button" aria-label="全屏预览参考答案"
+          title="全屏预览" @click="openAnswerPreview"><AppIcon name="maximize" :size="18" /></button>
+      </div>
+      <AnswerContent :q="q" :text="text" @term="emit('term', $event)" />
       <div class="answer-footer"><span role="status">{{ copyStatus }}</span><button class="icon-button" aria-label="复制答案" @click="copyAnswer"><AppIcon name="copy" :size="18" /></button></div>
     </section>
+    <dialog ref="previewDialog" class="answer-preview" aria-label="参考答案全屏预览" @close="closeAnswerPreview">
+      <header class="answer-preview-bar">
+        <h2>{{ answerKind }}</h2>
+        <span class="answer-preview-term-status" role="status">{{ termStatus }}</span>
+        <button v-if="saveTerm" type="button" class="soft-button answer-preview-add" @pointerdown="rememberPreviewSelection"
+          @click="confirmPreviewTerm"><AppIcon name="plus" :size="16" />加入专业名称</button>
+        <button type="button" class="icon-button" aria-label="关闭全屏预览" autofocus
+          @click="previewDialog?.close()"><AppIcon name="close" :size="22" /></button>
+      </header>
+      <div v-if="previewOpen" class="answer-preview-scroll">
+        <div ref="previewContent" class="answer-preview-content">
+          <h3>{{ q.q }}</h3>
+          <AnswerContent :q="q" :text="text" @term="openPreviewTerm" />
+        </div>
+      </div>
+    </dialog>
+    <dialog ref="termDialog" class="answer-term-dialog" aria-label="确认加入专业名称">
+      <form @submit.prevent="addPreviewTerm">
+        <h2>加入专业名称</h2>
+        <label>英文名称<input v-model="termDraft" type="text" lang="en" maxlength="80" required
+          autocapitalize="off" spellcheck="false" autofocus placeholder="可先在答案中选中词语" @input="prefillTermMeaning"></label>
+        <label>中文释义（可选）<input v-model="termMeaning" type="text" maxlength="120"
+          placeholder="未找到释义时可手动填写" @input="meaningEdited = true"></label>
+        <p v-if="termError" class="feedback-error" role="alert">{{ termError }}</p>
+        <div>
+          <button type="button" class="soft-button" @click="termDialog?.close()">取消</button>
+          <button type="submit" class="primary-button">确认加入</button>
+        </div>
+      </form>
+    </dialog>
     <section v-show="panel === 'note'" id="note-panel" class="answer-surface note-surface" role="tabpanel" aria-labelledby="note-tab">
       <template v-if="user">
         <label class="sr-only" :for="`modern-note-${q.id}`">本题私人备注</label>

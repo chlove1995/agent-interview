@@ -27,7 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field
 from backend.billing import Billing
-from backend.question_import import model_key, router as import_router
+from backend.question_import import is_import_admin, model_key, router as import_router
 from backend.wechat_billing import WechatBilling
 from backend.wechat_pay import WechatPayClient
 
@@ -115,6 +115,22 @@ def normalize_avatar(encoded):
             return output.getvalue()
     except (ValueError, OSError, binascii.Error, Image.DecompressionBombError):
         raise HTTPException(422, '请选择 2 MB 以内、800 万像素以内的 JPG、PNG 或 WebP 静态图片') from None
+
+
+class ReadingFilters(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    cat: str = Field(max_length=40)
+    src: str = Field(max_length=40)
+    tags: list[Annotated[str, Field(max_length=40)]] = Field(max_length=12)
+    kw: str = Field(max_length=300)
+    sort: str = Field(max_length=40)
+
+
+class ReadingPosition(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str = Field(pattern=r'^q_[a-f0-9]{64}$')
+    filters: ReadingFilters
+    favorites: bool = False
 
 
 class NoteInput(BaseModel):
@@ -232,6 +248,12 @@ def create_app(settings=None, transport=None):
             id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(user_id,id)
         )''')
 
+    with database() as db:
+        db.execute('''CREATE TABLE IF NOT EXISTS reading_positions (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            position TEXT NOT NULL
+        )''')
+
     local_questions = read_data('questions')
     questions_by_id = {question['id']: question for question in local_questions}
     local_answers = {question['id']: question for question in local_questions if question.get('answer_revision')}
@@ -326,7 +348,7 @@ def create_app(settings=None, transport=None):
                 # Once the cloud carries the revision, future administrator edits take priority.
                 for question in bank:
                     local = local_answers.get(question['id'])
-                    if local and not question.get('answer_revision'):
+                    if local and not question.get('answer_revision') and question.get('answer_format') not in ('markdown', 'text'):
                         for key in ('q', 'original_question', 'f', 'reference_answer', 'answer_sources', 'answer_revision', 'answer_review', 'pre'):
                             if key in local:
                                 question[key] = local[key]
@@ -338,6 +360,21 @@ def create_app(settings=None, transport=None):
         else:
             warning = '正在使用内置题库。注册用户名账号后即可保存私人备注。'
         return {'questions': bank, 'categories': categories, 'sources': sources, 'source': source, 'warning': warning}
+
+    @app.get('/api/reading-position')
+    def get_reading_position(request: Request):
+        uid = current_session(request).user['id']
+        with database() as db:
+            row = db.execute('SELECT position FROM reading_positions WHERE user_id=?', (uid,)).fetchone()
+        return {'position': json.loads(row['position']) if row else None}
+
+    @app.put('/api/reading-position', status_code=204)
+    def save_reading_position(position: ReadingPosition, request: Request):
+        uid = current_session(request).user['id']
+        with database() as db:
+            db.execute('INSERT INTO reading_positions(user_id,position) VALUES(?,?) '
+                       'ON CONFLICT(user_id) DO UPDATE SET position=excluded.position',
+                       (uid, position.model_dump_json()))
 
     @app.get('/api/session')
     async def session_info(request: Request):
@@ -532,7 +569,7 @@ def create_app(settings=None, transport=None):
         return Response(status_code=204)
 
     billing = Billing(database, enabled=settings.billing_enabled)
-    app.include_router(billing.router(current_session))
+    app.include_router(billing.router(current_session, is_import_admin))
     wechat_client = WechatPayClient.from_env(ROOT) if settings.wechat_pay_enabled else None
     wechat_billing = WechatBilling(database, wechat_client)
     app.include_router(wechat_billing.router(current_session))
@@ -557,7 +594,9 @@ def create_app(settings=None, transport=None):
 
     @app.post('/api/questions/{question_id}/feedback')
     async def generate_feedback(question_id: QuestionId, request: Request, stream: bool = False):
-        uid = current_session(request).user['id']
+        user = current_session(request).user
+        uid = user['id']
+        exempt = is_import_admin(user)
         with database() as db:
             note = db.execute('SELECT content FROM notes WHERE user_id=? AND question_id=?',
                               (uid, question_id)).fetchone()
@@ -567,8 +606,8 @@ def create_app(settings=None, transport=None):
         streaming = False
         try:
             operation = None
-            local_credit = wechat_billing.has_credit(uid)
-            if local_credit or billing.enabled:
+            local_credit = not exempt and wechat_billing.has_credit(uid)
+            if not exempt and (local_credit or billing.enabled):
                 try:
                     action = uuid.UUID(request.headers.get('x-ai-action', '')).hex
                 except ValueError:
@@ -592,7 +631,8 @@ def create_app(settings=None, transport=None):
                         rows = await supabase('GET', '/rest/v1/questions', params={
                             'select': 'payload,reference_answer', 'id': f'eq.{question_id}', 'limit': 1,
                         })
-                        if rows and (question_id not in local_answers or rows[0]['payload'].get('answer_revision')):
+                        if rows and (question_id not in local_answers or rows[0]['payload'].get('answer_revision')
+                                     or rows[0]['payload'].get('answer_format') in ('markdown', 'text')):
                             question = {**rows[0]['payload'], 'reference_answer': rows[0]['reference_answer']}
                     except (KeyError, TypeError, AttributeError):
                         if question is None:

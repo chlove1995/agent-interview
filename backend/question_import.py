@@ -67,6 +67,11 @@ async def limited_json(request):
         raise HTTPException(422, '请求格式错误') from None
 
 
+def is_import_admin(user):
+    allowed = {name.strip().casefold() for name in os.getenv('IMPORT_ADMIN_USERNAMES', '').split(',') if name.strip()}
+    return user['username'].casefold() in allowed
+
+
 def router(database, current_session, settings, categories, transport=None, *, initialize_storage=True, billing=None):
     routes = APIRouter(prefix='/api/import')
     allowed_categories = {category['k'] for category in categories}
@@ -77,10 +82,6 @@ def router(database, current_session, settings, categories, transport=None, *, i
                 entries TEXT NOT NULL, result TEXT, created_at REAL NOT NULL)''')
     active = set()
     last_run = {}
-
-    def is_admin(session):
-        allowed = {name.strip().casefold() for name in os.getenv('IMPORT_ADMIN_USERNAMES', '').split(',') if name.strip()}
-        return session.user['username'].casefold() in allowed
 
     @routes.get('/private-questions')
     def private_questions(request: Request):
@@ -100,7 +101,7 @@ def router(database, current_session, settings, categories, transport=None, *, i
 
     @routes.get('/status')
     def status(request: Request):
-        public = is_admin(current_session(request))
+        public = is_import_admin(current_session(request).user)
         cloud_write = settings.configured and bool(os.getenv('SUPABASE_SECRET_KEY') or os.getenv('SUPABASE_SERVICE_ROLE_KEY'))
         return {'visibility': 'public' if public else 'private', 'model_configured': bool(model_key() and os.getenv('LLM_MODEL')),
                 'write_configured': not public or cloud_write,
@@ -205,7 +206,7 @@ def router(database, current_session, settings, categories, transport=None, *, i
         if draft['result']:
             return json.loads(draft['result'])
         review = validate_entries(await limited_json(request))
-        if not is_admin(session):
+        if not is_import_admin(session.user):
             return commit_private(draft_id, session.user['id'], review)
         key = os.getenv('SUPABASE_SECRET_KEY') or os.getenv('SUPABASE_SERVICE_ROLE_KEY')
         if not key or not settings.configured:

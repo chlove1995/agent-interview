@@ -10,6 +10,21 @@ export function isTerm(word) {
   return word.length > 1
 }
 
+export function findTermMeaning(word, ...sources) {
+  const query = word.trim()
+  if (!query) return ''
+  const escaped = query.split(/\s+/).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
+  const pattern = new RegExp('(?:^|[^a-z0-9])' + escaped + '\\s*[(（]\\s*([^()（）\\n]{1,60})\\s*[)）]', 'giu')
+  for (const source of sources) {
+    const text = String(source || '').replace(/\*\*|__/g, '').replaceAll('`', '')
+    for (const match of text.matchAll(pattern)) {
+      const meaning = match[1].trim()
+      if (/\p{Script=Han}/u.test(meaning)) return meaning
+    }
+  }
+  return ''
+}
+
 export function collectTerms(questions = []) {
   const terms = new Map()
   questions.forEach((q, index) => {
