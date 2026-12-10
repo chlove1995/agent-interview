@@ -29,7 +29,7 @@ const busy = ref(false)
 const q = computed(() => props.question)
 const hasNote = computed(() => !!props.user && props.draft?.hasSavedNote === true)
 const text = computed(() => q.value.reference_answer || plainText(q.value.a))
-const answerKind = computed(() => q.value.answer_review === 'ai_generated_user_confirmed' ? 'AI 生成参考（已确认入库）' : q.value.reference_answer ? '参考答案' : q.value.a ? '答题骨架' : '暂无答案')
+const answerKind = computed(() => q.value.answer_review === 'ai_generated_user_confirmed' ? 'AI 生成参考（已确认入库）' : q.value.reference_answer ? '参考答案' : q.value.a ? '答题骨架' : q.value.answerPending ? '正在加载答案…' : '暂无答案')
 const previewDialog = ref(null)
 const previewOpen = ref(false)
 const previewContent = ref(null)
@@ -281,11 +281,7 @@ watch(() => props.panel, value => {
       <button class="icon-button favorite-button" :class="{ selected: favorite }" :aria-pressed="favorite" :aria-label="favorite ? '取消收藏' : '收藏题目'" @click="emit('favorite')"><AppIcon name="star" :size="25" /></button>
     </div>
     <div class="question-heading">
-      <h2><TermText :text="q.q" @term="emit('term', $event)" />
-        <button type="button" class="icon-button question-copy-title" aria-label="复制题目标题" title="复制题目标题" @click="copyTitle">
-          <AppIcon name="copy" :size="16" />
-        </button>
-      </h2>
+      <h2><button type="button" class="question-copy-title" title="点击复制题目标题" @click="copyTitle">{{ q.q }}</button></h2>
     </div>
     <div class="answer-switch" role="tablist" aria-label="答案、理解与点评">
       <button id="answer-tab" role="tab" :aria-selected="panel === 'answer'" aria-controls="answer-panel" :class="{ active: panel === 'answer' }" @click="emit('panel', panel === 'answer' ? null : 'answer')"><AppIcon name="bulb" :size="21" />答案</button>
@@ -296,7 +292,7 @@ watch(() => props.panel, value => {
       <div class="answer-panel-heading">
         <h3><AppIcon name="file" :size="20" />{{ answerKind }}</h3>
         <button v-if="text || q.pre" type="button" class="icon-button" aria-label="全屏预览参考答案"
-          title="全屏预览" @click="openAnswerPreview"><AppIcon name="maximize" :size="18" /></button>
+          title="全屏预览" @click="openAnswerPreview"><AppIcon name="maximize" :size="15" /></button>
       </div>
       <AnswerContent :q="q" :text="text" @term="emit('term', $event)" />
       <div class="answer-footer"><span role="status">{{ copyStatus }}</span><button class="icon-button" aria-label="复制答案" @click="copyAnswer"><AppIcon name="copy" :size="18" /></button></div>
@@ -307,8 +303,8 @@ watch(() => props.panel, value => {
         <span class="answer-preview-term-status" role="status">{{ termStatus }}</span>
         <button v-if="saveTerm" type="button" class="soft-button answer-preview-add" @pointerdown="rememberPreviewSelection"
           @click="confirmPreviewTerm"><AppIcon name="plus" :size="16" />加入专业名称</button>
-        <button type="button" class="icon-button" aria-label="关闭全屏预览" autofocus
-          @click="previewDialog?.close()"><AppIcon name="close" :size="22" /></button>
+        <button type="button" class="icon-button answer-preview-close" aria-label="关闭全屏预览" autofocus
+          @click="previewDialog?.close()"><AppIcon name="close" :size="15" /></button>
       </header>
       <div v-if="previewOpen" class="answer-preview-scroll">
         <div ref="previewContent" class="answer-preview-content">

@@ -256,7 +256,28 @@ def create_app(settings=None, transport=None):
 
     local_questions = read_data('questions')
     questions_by_id = {question['id']: question for question in local_questions}
-    local_answers = {question['id']: question for question in local_questions if question.get('answer_revision')}
+    with database() as db:
+        db.execute('''CREATE TABLE IF NOT EXISTS public_question_cache (
+            project TEXT PRIMARY KEY, questions TEXT NOT NULL
+        )''')
+
+    def cached_public_questions():
+        if not settings.configured:
+            return []
+        with database() as db:
+            row = db.execute('SELECT questions FROM public_question_cache WHERE project=?',
+                             (settings.supabase_url,)).fetchone()
+        return json.loads(row['questions']) if row else []
+
+    def save_public_questions(bank):
+        with database() as db:
+            db.execute('''INSERT INTO public_question_cache (project, questions) VALUES (?, ?)
+                          ON CONFLICT (project) DO UPDATE SET questions=excluded.questions''',
+                       (settings.supabase_url, json.dumps(bank, ensure_ascii=False)))
+
+    def offline_public_bank():
+        cached = cached_public_questions()
+        return (cached, 'cache') if cached else (local_questions, 'local')
     categories, sources = read_data('categories'), read_data('sources')
 
     WECHAT_NOTIFY = '/api/pay/wechat/notify'
@@ -274,7 +295,8 @@ def create_app(settings=None, transport=None):
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['Referrer-Policy'] = 'same-origin'
         if request.url.path == '/':
-            response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+            image_origin = f' {settings.supabase_url}' if settings.configured else ''
+            response.headers['Content-Security-Policy'] = f"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:{image_origin}; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
         if request.url.path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store'
         return response
@@ -322,19 +344,32 @@ def create_app(settings=None, transport=None):
     async def health():
         return {'status': 'ok', 'supabase_configured': settings.configured}
 
+    index_fields = ('q', 'c', 'src', 'lv', 'co', 'company', 'count', 'original_question')
+
+    def public_index(bank):
+        return [{key: item[key] for key in ('id', *index_fields) if key in item} for item in bank]
+
+    def bank_response(bank, source, warning='', index_only=False):
+        return {'questions': public_index(bank) if index_only else bank,
+                'categories': categories, 'sources': sources, 'source': source, 'warning': warning}
+
     @app.get('/api/questions/local')
-    def bundled_questions():
-        return {'questions': local_questions, 'categories': categories, 'sources': sources,
-                'source': 'local', 'warning': ''}
+    def bundled_questions(index_only: bool = False):
+        bank, source = offline_public_bank()
+        return bank_response(bank, source, index_only=index_only)
 
     @app.get('/api/questions')
-    async def questions():
+    async def questions(index_only: bool = False):
         bank, source, warning = local_questions, 'local', ''
         if settings.configured:
             try:
                 rows, offset = [], 0
+                select = ('id,' + ','.join(f'{key}:payload->{key}' for key in index_fields)
+                          if index_only else 'id,payload,reference_answer,answer_sources')
                 while True:
-                    batch = await supabase('GET', '/rest/v1/questions', params={'select': 'id,payload,reference_answer,answer_sources', 'order': 'position.asc,id.asc', 'limit': 500, 'offset': offset})
+                    batch = await supabase('GET', '/rest/v1/questions', params={
+                        'select': select, 'order': 'position.asc,id.asc', 'limit': 500, 'offset': offset,
+                    })
                     if not isinstance(batch, list):
                         raise HTTPException(502, '题库格式错误')
                     rows.extend(batch)
@@ -343,23 +378,47 @@ def create_app(settings=None, transport=None):
                     offset += len(batch)
                 if not rows:
                     raise HTTPException(502, '云端题库为空')
-                bank = [{**row['payload'], 'id': row['id'], 'reference_answer': row['reference_answer'], 'answer_sources': row['answer_sources']} for row in rows]
-                # Until the SQL content update is applied, serve the reviewed local revision.
-                # Once the cloud carries the revision, future administrator edits take priority.
-                for question in bank:
-                    local = local_answers.get(question['id'])
-                    if local and not question.get('answer_revision') and question.get('answer_format') not in ('markdown', 'text'):
-                        for key in ('q', 'original_question', 'f', 'reference_answer', 'answer_sources', 'answer_revision', 'answer_review', 'pre'):
-                            if key in local:
-                                question[key] = local[key]
-                            elif key == 'pre':
-                                question.pop(key, None)
+                if index_only:
+                    previous = {item['id']: item for item in cached_public_questions()}
+                    bank = [{**previous.get(row['id'], {}), **row} for row in rows]
+                else:
+                    bank = [{**row['payload'], 'id': row['id'], 'reference_answer': row['reference_answer'],
+                             'answer_sources': row['answer_sources']} for row in rows]
+                save_public_questions(bank)
                 source = 'supabase'
             except (HTTPException, KeyError, TypeError):
-                warning = '云端题库暂不可用，正在展示内置题库。请检查网络和 SQL 建表/导入步骤。'
+                bank, source = offline_public_bank()
+                warning = ('云端题库暂不可用，正在展示最近一次同步的题库。' if source == 'cache'
+                           else '云端题库暂不可用，正在展示内置题库。')
         else:
             warning = '正在使用内置题库。注册用户名账号后即可保存私人备注。'
-        return {'questions': bank, 'categories': categories, 'sources': sources, 'source': source, 'warning': warning}
+        return bank_response(bank, source, warning, index_only)
+
+    @app.get('/api/questions/details')
+    async def question_details(ids: str, local_only: bool = False):
+        keys = list(dict.fromkeys(ids.split(',')))
+        if len(keys) > 20 or any(not re.fullmatch(r'q_[a-f0-9]{64}', key) for key in keys):
+            raise HTTPException(422, '每次最多读取 20 道有效题目')
+        cached = cached_public_questions()
+        available = {**questions_by_id, **{item['id']: item for item in cached if 'reference_answer' in item}}
+        if settings.configured and not local_only:
+            try:
+                rows = await supabase('GET', '/rest/v1/questions', params={
+                    'select': 'id,payload,reference_answer,answer_sources', 'id': 'in.(' + ','.join(keys) + ')',
+                })
+                fresh = {row['id']: {**row['payload'], 'id': row['id'],
+                                    'reference_answer': row['reference_answer'],
+                                    'answer_sources': row['answer_sources']} for row in rows}
+                if fresh:
+                    snapshot = {item['id']: item for item in (cached_public_questions() or local_questions)}
+                    snapshot.update(fresh)
+                    if snapshot:
+                        save_public_questions(list(snapshot.values()))
+                    return {'questions': [fresh[key] for key in keys if key in fresh], 'source': 'supabase'}
+            except (HTTPException, KeyError, TypeError):
+                pass
+        return {'questions': [available[key] for key in keys if key in available],
+                'source': 'cache' if cached else 'local'}
 
     @app.get('/api/reading-position')
     def get_reading_position(request: Request):
@@ -627,12 +686,12 @@ def create_app(settings=None, transport=None):
                                        (uid, question_id)).fetchone()
                 question = json.loads(owned['payload']) if owned else questions_by_id.get(question_id)
                 if not owned and settings.configured:
+                    question = next((item for item in cached_public_questions() if item['id'] == question_id), question)
                     try:
                         rows = await supabase('GET', '/rest/v1/questions', params={
                             'select': 'payload,reference_answer', 'id': f'eq.{question_id}', 'limit': 1,
                         })
-                        if rows and (question_id not in local_answers or rows[0]['payload'].get('answer_revision')
-                                     or rows[0]['payload'].get('answer_format') in ('markdown', 'text')):
+                        if rows:
                             question = {**rows[0]['payload'], 'reference_answer': rows[0]['reference_answer']}
                     except (KeyError, TypeError, AttributeError):
                         if question is None:

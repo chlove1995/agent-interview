@@ -23,7 +23,7 @@ import './modern.css'
 import './account.css'
 
 const props = defineProps({ questions: Array, allQuestions: Array, categories: Array, sources: Array, filters: Object, done: Object, drafts: Object, user: Object, epoch: Number, loading: Boolean, error: String, warning: String, theme: String })
-const emit = defineEmits(['session', 'draft', 'mark', 'theme', 'download', 'retry', 'imported'])
+const emit = defineEmits(['session', 'draft', 'mark', 'theme', 'download', 'retry', 'imported', 'prefetch'])
 const tabs = [['study', 'Agent面试题', 'home'], ['guide', '备考', 'book'], ['sources', '入库', 'plus'], ['library', '题库', 'folder'], ['profile', '我的', 'user']]
 const selectedTerm = ref('')
 const termSource = ref('study')
@@ -54,6 +54,10 @@ const onlyFavorites = ref(false)
 const favorites = ref({})
 const studyQuestions = computed(() => props.questions.filter(q => !onlyFavorites.value || favorites.value[q.id]))
 const current = computed(() => studyQuestions.value[index.value])
+watch(() => studyQuestions.value.slice(index.value, index.value + 11)
+  .filter(question => question.src !== 'private').map(question => question.id).join(','), ids => {
+  if (ids) emit('prefetch', ids.split(','))
+}, {immediate: true, flush: 'post'})
 const fullBank = computed(() => props.allQuestions || props.questions)
 const jumpNumber = ref(''), jumpMessage = ref(''), restoring = ref(false)
 const memoryKey = computed(() => `agent_bank_reading_v1:${props.user?.id || 'guest'}`)

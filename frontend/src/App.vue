@@ -10,7 +10,36 @@ import { exportMarkdown, filterQuestions, migrateDone } from './bank.js'
 import guide from './guide.html?raw'
 
 const publicQuestions = ref([]), privateQuestions = ref([]), categories = ref([]), sources = ref([])
-const questions = computed(() => [...publicQuestions.value, ...privateQuestions.value])
+const details = reactive(new Map())
+const pendingDetails = new Set()
+const questions = computed(() => [
+  ...publicQuestions.value.map(item => ({...item, ...details.get(item.id), answerPending: !details.has(item.id)})),
+  ...privateQuestions.value,
+])
+
+async function prefetchQuestions(ids) {
+  const missing = ids.filter(id => !details.has(id) && !pendingDetails.has(id))
+  if (!missing.length || (ids.length > 5 && missing.length < 4 &&
+      (details.has(ids[0]) || pendingDetails.has(ids[0])))) return
+  missing.forEach(id => pendingDetails.add(id))
+  const params = new URLSearchParams({ids: missing.join(',')})
+  let finished = false
+  const local = api('/questions/details?' + params + '&local_only=true').then(data => {
+    if (!finished) for (const item of data.questions) if (!details.has(item.id)) details.set(item.id, item)
+  }).catch(() => {})
+  try {
+    const data = await api('/questions/details?' + params)
+    for (const item of data.questions) details.set(item.id, item)
+  } catch {
+    await local
+  } finally {
+    finished = true
+    for (const id of missing) {
+      pendingDetails.delete(id)
+      if (!details.has(id)) details.set(id, {})
+    }
+  }
+}
 const user = ref(null), configured = ref(false), loading = ref(true), error = ref(''), warning = ref(''), source = ref('local')
 const view = ref('bank'), page = ref(1), openIds = ref(new Set()), done = ref({}), drafts = ref({})
 const mobileFiltersOpen = ref(false)
@@ -49,7 +78,27 @@ function setSession(next) {
 }
 function updateDraft(id, draft) { if (user.value && user.value.id === draft.owner) drafts.value[draft.questionId || id] = draft }
 const hasUnsaved = computed(() => Object.values(drafts.value).some(draft => draft.dirty))
-const filtered = computed(() => filterQuestions(questions.value, filters, done.value))
+const answerSearch = ref()
+watch(() => filters.kw.trim(), (keyword, _, onCleanup) => {
+  if (!keyword || answerSearch.value) return
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    api('/questions', {signal: controller.signal}).then(data => {
+      answerSearch.value = new Map(data.questions.map(item => [item.id, item]))
+    }).catch(() => {})
+  }, 350)
+  onCleanup(() => { clearTimeout(timer); controller.abort() })
+})
+const filtered = computed(() => {
+  if (!filters.kw.trim() || !answerSearch.value) return filterQuestions(questions.value, filters, done.value)
+  const matches = new Set(filterQuestions(questions.value.map(item => {
+    const snapshot = answerSearch.value.get(item.id)
+    return snapshot && item.answerPending ? {...item, a: snapshot.a, f: snapshot.f,
+      reference_answer: snapshot.reference_answer} : item
+  }), filters, done.value).map(item => item.id))
+  const matched = questions.value.filter(item => matches.has(item.id))
+  return filters.sort === 'freq' ? matched.sort((a, b) => (b.count || 0) - (a.count || 0)) : matched
+})
 const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
 const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const knownCount = computed(() => questions.value.filter(q => done.value[q.id]).length)
@@ -74,8 +123,11 @@ function toggleDone(id) {
   persist(progressKey(), JSON.stringify(next))
 }
 function goPage(value) { page.value = value; window.scrollTo({ top: 0, behavior: 'smooth' }) }
-function download() {
-  const blob = new Blob([exportMarkdown(questions.value, categories.value)], { type: 'text/markdown;charset=utf-8' })
+async function download() {
+  let bank
+  try { bank = await api('/questions') }
+  catch { warning.value = '暂时无法下载完整题库，请稍后重试。'; return }
+  const blob = new Blob([exportMarkdown([...bank.questions, ...privateQuestions.value], categories.value)], { type: 'text/markdown;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url; anchor.download = 'Agent应用开发面试题库.md'; anchor.click()
@@ -103,16 +155,16 @@ async function load() {
     if (accountEpoch.value !== sessionEpoch) return
     if (data.user) setSession(data.user)
   })
-  const local = api('/questions/local').then(data => {
+  const local = api('/questions/local?index_only=true').then(data => {
     if (request === bankRequest && !publicQuestions.value.length) {
       applyBank(data)
       loadProgress()
     }
   })
-  const cloud = api('/questions').then(data => {
+  const cloud = api('/questions?index_only=true').then(data => {
     if (request !== bankRequest) return
     const firstBank = !publicQuestions.value.length
-    if (firstBank || data.source === 'supabase') applyBank(data)
+    if (firstBank || ['supabase', 'cache'].includes(data.source)) applyBank(data)
     else warning.value = data.warning || ''
     if (firstBank) loadProgress()
   })
@@ -147,9 +199,9 @@ async function refreshImported(visibility) {
 async function refreshQuestions() {
   const request = ++bankRequest
   try {
-    const data = await api('/questions')
+    const data = await api('/questions?index_only=true')
     if (request !== bankRequest) return
-    if (data.source === 'supabase' || !publicQuestions.value.length) applyBank(data)
+    if (['supabase', 'cache'].includes(data.source) || !publicQuestions.value.length) applyBank(data)
     else warning.value = data.warning || '云端题库暂时无法同步。'
   } catch {
     if (request === bankRequest) warning.value = '入库已完成，但题库刷新失败，请稍后重新打开页面。'
@@ -162,7 +214,7 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); wi
 </script>
 
 <template>
-  <MobileStudy v-if="isMobile" :questions="filtered" :all-questions="questions" :categories="categories" :sources="sources" :filters="filters" :done="done" :drafts="drafts" :user="user" :epoch="accountEpoch" :loading="loading" :error="error" :warning="warning" :theme="theme" @session="setSession" @draft="updateDraft" @mark="toggleDone" @theme="theme = $event" @download="download" @retry="load" @imported="refreshImported" />
+  <MobileStudy v-if="isMobile" :questions="filtered" :all-questions="questions" :categories="categories" :sources="sources" :filters="filters" :done="done" :drafts="drafts" :user="user" :epoch="accountEpoch" :loading="loading" :error="error" :warning="warning" :theme="theme" @session="setSession" @draft="updateDraft" @mark="toggleDone" @theme="theme = $event" @download="download" @retry="load" @prefetch="prefetchQuestions" @imported="refreshImported" />
   <template v-else>
   <header class="masthead">
     <div class="mast-in">
